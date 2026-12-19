@@ -121,6 +121,33 @@ console.log('  残障人士地图可见点位标记:', disabledMarkers)
 if (disabledMarkers < 1) throw new Error('残障人士在地图上未看到录入的点位')
 await shot('disabled-map-markers')
 
+// 6a. 残障人士体验标记：地图选点 + 不友好 + 打分 + 备注 + 上传照片
+await page.click('button:has-text("在地图上标记体验点")')
+await page.waitForSelector('text=在地图上点击要标记的位置')
+const markMapBox = await page.locator('.gaoxin-map').boundingBox()
+await page.mouse.click(markMapBox.x + markMapBox.width * 0.35, markMapBox.y + markMapBox.height * 0.6)
+await page.waitForSelector('text=已选点')
+await page.click('.mark-choice.bad')
+await page.click('.mark-score:has-text("2")')
+await page.fill('.community-panel input.facility-input', '东侧台阶没有坡道')
+const markPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64'
+)
+await page.setInputFiles('.community-panel input[type=file]', {
+  name: 'mark.png',
+  mimeType: 'image/png',
+  buffer: markPng,
+})
+await page.waitForSelector('.community-panel .photo-prev img')
+await page.click('button:has-text("提交标记")')
+await page.waitForSelector('text=已添加体验标记')
+await page.waitForTimeout(200)
+const communityCount = await page.locator('.community-marker:not(.is-pending)').count()
+console.log('  地图上体验标记数量:', communityCount)
+if (communityCount < 1) throw new Error('体验标记未显示在地图上')
+await shot('community-mark')
+
 // 6b. 高新校区导航：手动选点、交换、清空、地点列表和楼宇入口
 await page.click('.tab:has-text("路线建议")')
 await page.waitForSelector('.route-hint')
@@ -149,12 +176,14 @@ assert.match(await page.locator('.route-pin.finish').getAttribute('title'), /GT-
 await page.click('.route-demo summary')
 await shot('route-detour')
 
-// 7. 陪行：切志愿者接单（无发布表单）
+// 7. 陪行：切志愿者（可见地图、可体验标记）接单（无发布表单）
 await page.click('.role-switch button:has-text("志愿者")')
 await page.waitForTimeout(200)
 const volTabs = (await page.locator('.tabs .tab').allTextContents()).map((s) => s.trim())
 console.log('  志愿者可见 Tab:', volTabs.join(' / '))
-if (volTabs.length !== 2) throw new Error('志愿者 Tab 过滤失败')
+if (volTabs.length !== 3 || !volTabs.includes('无障碍地图')) throw new Error('志愿者 Tab 过滤失败')
+await page.click('.tab:has-text("无障碍地图")')
+await page.waitForSelector('button:has-text("在地图上标记体验点")')
 await page.click('.tab:has-text("志愿者陪行")')
 await page.waitForTimeout(300)
 if ((await page.locator('.form-card:visible').count()) !== 0) throw new Error('志愿者不应看到发布表单')

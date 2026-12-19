@@ -16,9 +16,10 @@
 
 ## 三类用户（顶栏角色切换器，单页内切换）
 
-- `disabled` **残障人士**（默认）：全部 5 个模块（语音助手 / 地图 / 报障工单 / 路线建议 / 志愿者陪行；陪行页可发布求助，无接单按钮）
-- `volunteer` **志愿者**：报障工单（仅提交+查看，无推进按钮）、志愿者陪行（接单大厅：我来接单 / 完成陪行，无发布表单）
+- `disabled` **残障人士**（默认）：全部 5 个模块（语音助手 / 地图 / 报障工单 / 路线建议 / 志愿者陪行；陪行页可发布求助，无接单按钮）；无障碍地图上可标注**体验标记**
+- `volunteer` **志愿者**：报障工单（仅提交+查看，无推进按钮）、无障碍地图（标注体验标记）、志愿者陪行（接单大厅：我来接单 / 完成陪行，无发布表单）
 - `admin` **维修管理员**：报障工单（查看 + 更新处理状态：开始维修 / 完成维修，无提交表单）+ 无障碍地图（在 GaoxinMap 楼层图上点击标注新点位：名称/类型/落点 lat/lng → store.addFacility，进入报障下拉与语音决策枚举，不参与路线阻断）
+- **体验标记（独立于无障碍点位）**：残障人士/志愿者在 GaoxinMap 上「在地图上标记体验点」→ 点地图选点 → 选 友好/不友好 + 1-5 分 + 备注 + 照片（PhotoPicker：拍照/选图，≤480px JPEG）→ `store.communityMarks`（localStorage 持久化）。地图上显示圆角方块标记（友=青绿 #2f8f8a / 差=红 #b3452f），点击弹窗显示评分、备注、照片；所有角色可见；标点模式下屏蔽教室/楼宇点击
 - 定义在 `store.js` 的 `ROLE_TABS` / `ROLE_LABEL`；`store.role` 随 store 持久化到 localStorage（旧值自动归一为 disabled）；切换角色时若当前 Tab 不允许则跳到第一个允许 Tab
 
 ## 技术方案（已确认）
@@ -60,7 +61,7 @@ src/
   lib/llm.js           # DeepSeek 通用调用助手（生成类任务：路线讲解/语音导航等）
   lib/speech.js        # 录音 → 16k WAV → /api/asr
   lib/route.js         # Dijkstra 避障路线
-  components/          # AgentPanel / CampusMap / TicketPanel / RoutePanel / EscortPanel
+  components/          # AgentPanel / GaoxinMap(含管理员点位标注+体验标记) / CampusNavigation / PhotoPicker(拍照/选图复用组件) / TicketPanel / RoutePanel / CampusMap / EscortPanel
 ```
 
 ## 运行与验证

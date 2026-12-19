@@ -13,7 +13,7 @@ export const buildingMap = Object.fromEntries(buildings.map((b) => [b.id, b]))
 // 三类用户：残障人士（现有全部功能）、志愿者（报障+接任务）、维修管理员（查看和更新报障状态）
 export const ROLE_TABS = {
   disabled: ['agent', 'map', 'tickets', 'route', 'escort'],
-  volunteer: ['tickets', 'escort'],
+  volunteer: ['tickets', 'map', 'escort'],
   admin: ['tickets', 'map'],
 }
 export const ROLE_LABEL = { disabled: '残障人士', volunteer: '志愿者', admin: '维修管理员' }
@@ -25,6 +25,7 @@ function freshState() {
     facilities: seedFacilities.map((f) => ({ ...f })),
     tickets: initialTickets.map((t) => ({ ...t })),
     escorts: initialEscorts.map((e) => ({ ...e })),
+    communityMarks: [],
   }
 }
 
@@ -35,6 +36,7 @@ function load() {
       const d = JSON.parse(raw)
       if (d && d.version === 3) {
         if (!ROLE_TABS[d.role]) d.role = 'disabled'
+        if (!Array.isArray(d.communityMarks)) d.communityMarks = []
         return d
       }
     }
@@ -74,6 +76,24 @@ export function addFacility({ name, type, buildingId, floor = '', note = '', lat
   }
   store.facilities.push(f)
   return f
+}
+
+let markSeq = Math.max(1000, ...store.communityMarks.map((x) => parseInt(x.id.replace(/\D/g, ''), 10) || 0)) + 1
+
+// 残障人士/志愿者：地图上的「体验标记」（友好/不友好 + 打分 + 备注 + 照片），与无障碍设施点位是两套数据
+export function addCommunityMark({ kind, score, note = '', photo = null, lat, lng }) {
+  const m = {
+    id: 'MK' + markSeq++,
+    kind,
+    score,
+    note: note.trim(),
+    photo,
+    lat,
+    lng,
+    createdAt: Date.now(),
+  }
+  store.communityMarks.unshift(m)
+  return m
 }
 
 export function facilityById(id) {

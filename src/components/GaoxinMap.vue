@@ -5,7 +5,8 @@ import CampusNavigation from './CampusNavigation.vue'
 import 'leaflet/dist/leaflet.css'
 import { createClassroomLayer, roomsForFloor } from '../lib/classroomLayer.js'
 import { buildings, facilityTypes } from '../data/seed.js'
-import { store, addFacility } from '../store.js'
+import { store, addFacility, addCommunityMark } from '../store.js'
+import PhotoPicker from './PhotoPicker.vue'
 import campusGeo from '../data/gaoxin-campus.json'
 import labelGeo from '../data/gaoxin-labels.json'
 import {
@@ -197,6 +198,145 @@ watch(isAdmin, (admin) => {
   renderFacilityMarkers()
 })
 
+// ---------- 残障人士/志愿者：地图体验标记（友好/不友好 + 打分 + 拍照，独立于无障碍点位） ----------
+const MARK_STYLE = {
+  friendly: { glyph: '友', label: '友好', color: '#2f8f8a' },
+  unfriendly: { glyph: '差', label: '不友好', color: '#b3452f' },
+}
+const canMark = computed(() => store.role === 'disabled' || store.role === 'volunteer')
+const markOpen = ref(false)
+const markPos = ref(null)
+const markKind = ref('friendly')
+const markScore = ref(3)
+const markNote = ref('')
+const markPhoto = ref(null)
+const markMsg = ref('')
+let communityLayer = null
+let pendingCommunityMarker = null
+let markMsgTimer = null
+
+function buildCommunityPopup(m) {
+  const st = MARK_STYLE[m.kind] || MARK_STYLE.friendly
+  const el = document.createElement('div')
+  el.className = 'community-popup'
+  const title = document.createElement('strong')
+  title.textContent = `${st.label} · ${m.score} 分`
+  el.appendChild(title)
+  if (m.note) {
+    const p = document.createElement('p')
+    p.textContent = m.note
+    el.appendChild(p)
+  }
+  if (m.photo) {
+    const img = document.createElement('img')
+    img.src = m.photo
+    img.alt = '体验照片'
+    el.appendChild(img)
+  }
+  return el
+}
+
+function renderCommunityMarks() {
+  if (!map || !communityLayer) return
+  communityLayer.clearLayers()
+  for (const m of store.communityMarks) {
+    const st = MARK_STYLE[m.kind] || MARK_STYLE.friendly
+    L.marker([m.lat, m.lng], {
+      keyboard: false,
+      icon: L.divIcon({
+        className: 'community-marker',
+        html: `<span class="community-dot" style="background:${st.color}">${st.glyph}</span>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      }),
+    })
+      .bindPopup(buildCommunityPopup(m))
+      .addTo(communityLayer)
+  }
+}
+
+function renderPendingCommunityMarker() {
+  if (!map) return
+  if (pendingCommunityMarker) {
+    map.removeLayer(pendingCommunityMarker)
+    pendingCommunityMarker = null
+  }
+  if (!markPos.value) return
+  const st = MARK_STYLE[markKind.value] || MARK_STYLE.friendly
+  pendingCommunityMarker = L.marker([markPos.value.lat, markPos.value.lng], {
+    keyboard: false,
+    icon: L.divIcon({
+      className: 'community-marker is-pending',
+      html: `<span class="community-dot pending" style="background:${st.color}">${st.glyph}</span>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    }),
+  }).addTo(map)
+}
+
+function startCommunityMark() {
+  if (!canMark.value || props.routing) return
+  clearFacilityPending()
+  markOpen.value = true
+  markPos.value = null
+  markKind.value = 'friendly'
+  markScore.value = 3
+  markNote.value = ''
+  markPhoto.value = null
+  markMsg.value = '在地图上点击要标记的位置'
+  map.getContainer().classList.add('is-marking')
+}
+
+function cancelCommunityMark() {
+  markOpen.value = false
+  markPos.value = null
+  markPhoto.value = null
+  markNote.value = ''
+  markMsg.value = ''
+  map?.getContainer().classList.remove('is-marking')
+  renderPendingCommunityMarker()
+}
+
+function submitCommunityMark() {
+  if (!canMark.value || !markPos.value) return
+  addCommunityMark({
+    kind: markKind.value,
+    score: markScore.value,
+    note: markNote.value,
+    photo: markPhoto.value,
+    lat: markPos.value.lat,
+    lng: markPos.value.lng,
+  })
+  cancelCommunityMark()
+  renderCommunityMarks()
+  clearTimeout(markMsgTimer)
+  markMsg.value = '已添加体验标记，感谢反馈'
+  markMsgTimer = setTimeout(() => (markMsg.value = ''), 3000)
+}
+
+// 地图点击分发：管理员点位标注 / 体验标记选点
+function onMapClick(e) {
+  if (marking.value) {
+    onFacilityMapClick(e)
+    return
+  }
+  if (markOpen.value) {
+    markPos.value = { lat: e.latlng.lat, lng: e.latlng.lng }
+    renderPendingCommunityMarker()
+    markMsg.value = '已选点，可再次点击地图调整位置'
+  }
+}
+
+watch(markKind, renderPendingCommunityMarker)
+watch(canMark, (v) => {
+  if (!v && markOpen.value) cancelCommunityMark()
+})
+watch(
+  () => store.communityMarks,
+  () => renderCommunityMarks(),
+  { deep: true }
+)
+
 const selected = computed(() => {
   const key = selectedGroup.value
   if (!key) return null
@@ -283,6 +423,7 @@ function startNavigation() {
 
 watch(() => props.routing, routing => {
   if (!routing) destination.value = null
+  cancelCommunityMark()
   resetView()
 })
 
@@ -334,7 +475,7 @@ function fitFloor() {
 }
 
 function selectRoom(id) {
-  if (marking.value) return
+  if (marking.value || markOpen.value) return
   activeRoom.value = activeRoom.value === id ? null : id
   const bounds = classroomLayer.focus(activeRoom.value)
   if (activeRoom.value) fitView(bounds, 22)
@@ -394,7 +535,7 @@ function onEachBuilding(feature, layer) {
     className: 'building-tooltip',
   })
   layer.on('click', () => {
-    if (marking.value) return
+    if (marking.value || markOpen.value) return
     if (!props.routing) selectGroup(p.group, layer)
   })
   layer.on('tooltipopen', () => {
@@ -428,7 +569,7 @@ function makeLabelMarker(feature) {
   })
   if (p.classroom) {
     marker.on('click', () => {
-      if (marking.value) return
+      if (marking.value || markOpen.value) return
       if (!props.routing) selectGroup(p.name)
     })
   }
@@ -511,8 +652,10 @@ onMounted(() => {
 
   classroomLayer = createClassroomLayer(map, selectRoom)
   facilityLayer = L.layerGroup().addTo(map)
-  map.on('click', onFacilityMapClick)
+  communityLayer = L.layerGroup().addTo(map)
+  map.on('click', onMapClick)
   buildLabels()
+  renderCommunityMarks()
   map.on('zoomend', updateLabels)
 
   window.addEventListener('keydown', onKeydown)
@@ -527,6 +670,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   clearTimeout(facilityMsgTimer)
+  clearTimeout(markMsgTimer)
   if (map) {
     map.remove()
     map = null
@@ -658,6 +802,72 @@ onBeforeUnmount(() => {
       <p v-else class="side-hint">
         已收录 5 栋楼的 50 间教室。选择楼宇后可切换楼层，点击教室编号可放大查看。
       </p>
+
+      <div v-if="canMark" class="community-panel">
+        <div class="community-head">
+          <strong>体验标记</strong>
+          <span>标注对残障人士友好 / 不友好的地点</span>
+        </div>
+        <button
+          v-if="!markOpen"
+          type="button"
+          class="btn btn-ghost btn-sm community-start"
+          @click="startCommunityMark"
+        >
+          在地图上标记体验点
+        </button>
+        <template v-else>
+          <div class="mark-row">
+            <button
+              type="button"
+              class="mark-choice"
+              :class="{ active: markKind === 'friendly' }"
+              @click="markKind = 'friendly'"
+            >
+              友好
+            </button>
+            <button
+              type="button"
+              class="mark-choice bad"
+              :class="{ active: markKind === 'unfriendly' }"
+              @click="markKind = 'unfriendly'"
+            >
+              不友好
+            </button>
+          </div>
+          <div class="mark-row" role="group" aria-label="打分">
+            <button
+              v-for="n in 5"
+              :key="n"
+              type="button"
+              class="mark-score"
+              :class="{ active: markScore === n }"
+              @click="markScore = n"
+            >
+              {{ n }}
+            </button>
+            <span class="mark-score-label">分</span>
+          </div>
+          <input
+            v-model="markNote"
+            class="facility-input"
+            placeholder="补充说明（可选），如：门口有台阶"
+          />
+          <PhotoPicker v-model="markPhoto" />
+          <div class="mark-actions">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm grow"
+              :disabled="!markPos"
+              @click="submitCommunityMark"
+            >
+              提交标记
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" @click="cancelCommunityMark">取消</button>
+          </div>
+        </template>
+        <p v-if="markMsg" class="facility-msg">{{ markMsg }}</p>
+      </div>
 
       <button class="plan-btn" type="button" @click="openPlanViewer">
         查看校园总平面图
@@ -840,6 +1050,134 @@ onBeforeUnmount(() => {
   background: var(--primary);
   width: 26px;
   height: 26px;
+}
+
+/* ---------- 体验标记（友好/不友好） ---------- */
+.community-panel {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.community-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.community-head span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.community-start {
+  width: 100%;
+}
+
+.mark-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.mark-choice {
+  flex: 1;
+  border: 1.5px solid var(--line);
+  background: #fffdfb;
+  border-radius: 10px;
+  padding: 6px 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mark-choice.active {
+  border-color: #2f8f8a;
+  color: #1f6b67;
+  background: #e2f2f0;
+}
+
+.mark-choice.bad.active {
+  border-color: #b3452f;
+  color: #8f3524;
+  background: #f7e4df;
+}
+
+.mark-score {
+  width: 34px;
+  height: 30px;
+  border: 1.5px solid var(--line);
+  background: #fffdfb;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mark-score.active {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+
+.mark-score-label {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.mark-actions {
+  display: flex;
+  gap: 8px;
+}
+
+:deep(.community-marker) {
+  background: transparent;
+  border: none;
+}
+
+:deep(.community-dot) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+:deep(.community-dot.pending) {
+  width: 24px;
+  height: 24px;
+}
+
+:deep(.community-popup) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 200px;
+  font-size: 13px;
+}
+
+:deep(.community-popup p) {
+  margin: 0;
+  color: var(--muted);
+}
+
+:deep(.community-popup img) {
+  max-width: 180px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
 }
 
 .map-side {
