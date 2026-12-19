@@ -48,9 +48,9 @@ function onReset() {
   <header class="app-header">
     <div class="header-inner">
       <div class="brand">
-        <div class="brand-mark">无碍</div>
+        <div class="brand-mark">路路</div>
         <div>
-          <div class="brand-title">无碍校园</div>
+          <div class="brand-title">校园路路通</div>
           <div class="brand-sub">校园无障碍服务 · 报障 · 出行 · 帮扶</div>
         </div>
       </div>
