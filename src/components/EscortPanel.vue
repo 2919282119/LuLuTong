@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { buildings } from '../data/seed.js'
 import {
   store,
@@ -9,8 +9,15 @@ import {
   completeEscort,
 } from '../store.js'
 
-const fromId = ref('dorm')
-const toId = ref('lib')
+const isVolunteer = computed(() => store.role === 'volunteer')
+
+const statusOrder = { open: 0, accepted: 1, done: 2 }
+const displayEscorts = computed(() =>
+  [...store.escorts].sort((a, b) => statusOrder[a.status] - statusOrder[b.status])
+)
+
+const fromId = ref('sh')
+const toId = ref('gt')
 const time = ref('')
 const note = ref('')
 const toast = ref('')
@@ -58,10 +65,16 @@ function onComplete(r) {
 
 <template>
   <div>
-    <h2 class="panel-title">志愿者陪行</h2>
-    <p class="panel-sub">有需要的同学发布目的地，志愿者接单提供陪同与引导</p>
+    <h2 class="panel-title">{{ isVolunteer ? '志愿者陪行 · 接单大厅' : '志愿者陪行' }}</h2>
+    <p class="panel-sub">
+      {{
+        isVolunteer
+          ? '接单后按约定时间地点提供陪同与引导，完成后点「完成陪行」'
+          : '发布目的地与时间，志愿者接单后提供陪同与引导'
+      }}
+    </p>
 
-    <div class="card form-card">
+    <div v-if="!isVolunteer" class="card form-card">
       <h3 class="section-title">发布陪行求助</h3>
       <div class="form-grid">
         <div class="field">
@@ -91,8 +104,8 @@ function onComplete(r) {
     </div>
 
     <div class="list">
-      <div v-if="!store.escorts.length" class="card empty">暂无陪行求助</div>
-      <div v-for="r in store.escorts" :key="r.id" class="card escort">
+      <div v-if="!displayEscorts.length" class="card empty">暂无陪行求助</div>
+      <div v-for="r in displayEscorts" :key="r.id" class="card escort">
         <div class="row" style="justify-content: space-between">
           <strong class="e-route">{{ bName(r.from) }} → {{ bName(r.to) }}</strong>
           <span class="badge" :class="statusBadge[r.status]">{{ statusLabel[r.status] }}</span>
@@ -114,16 +127,18 @@ function onComplete(r) {
           </template>
         </div>
         <div class="row">
-          <button v-if="r.status === 'open'" class="btn btn-primary btn-sm" @click="onAccept(r)">
-            我来接单
-          </button>
-          <button
-            v-if="r.status === 'accepted'"
-            class="btn btn-primary btn-sm"
-            @click="onComplete(r)"
-          >
-            完成陪行
-          </button>
+          <template v-if="isVolunteer">
+            <button v-if="r.status === 'open'" class="btn btn-primary btn-sm" @click="onAccept(r)">
+              我来接单
+            </button>
+            <button
+              v-if="r.status === 'accepted'"
+              class="btn btn-primary btn-sm"
+              @click="onComplete(r)"
+            >
+              完成陪行
+            </button>
+          </template>
           <span class="muted" style="font-size: 13px">{{ r.id }}</span>
         </div>
       </div>

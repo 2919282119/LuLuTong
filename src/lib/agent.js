@@ -1,30 +1,18 @@
 import { buildings, facilities, facilityTypes } from '../data/seed.js'
 import { askLLM } from './llm.js'
 
-// 长词在前，避免「第二教学楼」被「教学楼」截断（USTC 东区楼宇）
+// 长词在前（高新区 5 栋楼）
 const BUILDING_ALIASES = [
-  ['图书馆', 'lib'],
-  ['第二教学楼', 't2'],
-  ['二教', 't2'],
-  ['第五教学楼', 't5'],
-  ['五教', 't5'],
-  ['第一教学楼', 't1'],
-  ['教学一楼', 't1'],
-  ['一教', 't1'],
-  ['教学楼', 't1'],
-  ['东苑食堂', 'canteen'],
-  ['东区食堂', 'canteen'],
-  ['食堂', 'canteen'],
-  ['餐厅', 'canteen'],
-  ['学生公寓', 'dorm'],
-  ['宿舍区', 'dorm'],
-  ['宿舍', 'dorm'],
-  ['公寓', 'dorm'],
-  ['运动场', 'field'],
-  ['体育场', 'field'],
-  ['操场', 'field'],
-  ['校医院', 'hospital'],
-  ['医院', 'hospital'],
+  ['图书教育中心', 'gt'],
+  ['图书馆', 'gt'],
+  ['师生活动中心', 'sh'],
+  ['活动中心', 'sh'],
+  ['2号学科楼', 'b2'],
+  ['二号学科楼', 'b2'],
+  ['3号学科楼', 'b3'],
+  ['三号学科楼', 'b3'],
+  ['信智大楼', 'xz'],
+  ['信智楼', 'xz'],
 ]
 
 const FACILITY_PATTERNS = [
@@ -143,7 +131,8 @@ export function parseByRules(text) {
 
   return {
     ...base,
-    reply: '没太听懂你的意思。可以试试说：「图书馆的无障碍卫生间门锁坏了」「查询我的报修进度」「我需要有人陪我去食堂」。',
+    reply:
+      '没太听懂你的意思。可以试试说：「图书教育中心的无障碍卫生间门锁坏了」「我需要有人陪我去师生活动中心」「从图书教育中心到信智大楼怎么走」。',
   }
 }
 
@@ -175,7 +164,7 @@ function buildingDesc(b) {
   return aliases.length ? `${b.name}（${aliases.join('、')}）` : b.name
 }
 
-async function fetchDecision(text) {
+async function fetchDecision(text, facilityList = facilities) {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 8000)
   try {
@@ -186,7 +175,11 @@ async function fetchDecision(text) {
       body: JSON.stringify({
         text,
         buildings: buildings.map((b) => ({ id: b.id, name: b.name, desc: buildingDesc(b) })),
-        facilities: facilities.map((f) => ({ id: f.id, name: f.name })),
+        facilities: facilityList.map((f) => ({
+          id: f.id,
+          name: f.name,
+          desc: f.floor && !f.name.includes(f.floor) ? `${f.name}（${f.floor}）` : f.name,
+        })),
       }),
     })
     if (!resp.ok) return null
@@ -198,12 +191,13 @@ async function fetchDecision(text) {
 
 // 把 decision model 的结构化结果映射成统一解析格式
 // 任务分类 + 槽位都来自 choice 题的 criteria（数据库枚举 key），非法值一律丢弃
-export function fromDecision(res, text) {
+export function fromDecision(res, text, facilityList = facilities) {
   const rules = parseByRules(text)
   const base = {
     intent: 'unknown',
     locationId: null,
     locationText: null,
+    facilityId: null,
     facilityType: null,
     issue: '',
     fromId: null,
@@ -214,13 +208,13 @@ export function fromDecision(res, text) {
   }
   const fld = res.fields || {}
   const pickBuilding = (id) => buildings.find((b) => b.id === id) || null
-  const pickFacility = (id) => facilities.find((f) => f.id === id) || null
+  const pickFacility = (id) => facilityList.find((f) => f.id === id) || null
 
   if (res.task === 'report_ticket') {
     const loc = pickBuilding(fld.location)
     let fac = loc ? pickFacility(fld.facility) : null
     if (loc && fac && fac.buildingId !== loc.id) {
-      fac = facilities.find((f) => f.buildingId === loc.id && f.type === fac.type) || null
+      fac = facilityList.find((f) => f.buildingId === loc.id && f.type === fac.type) || null
     }
     const issue = rules.issue || '设施异常'
     if (!loc) {
@@ -244,6 +238,7 @@ export function fromDecision(res, text) {
       ...base,
       intent: 'create_ticket',
       locationId: loc.id,
+      facilityId: fac ? fac.id : null,
       facilityType: fac ? fac.type : rules.facilityType,
       issue,
       reply: fac
@@ -289,7 +284,7 @@ export function fromDecision(res, text) {
   return {
     ...base,
     reply:
-      '没太听懂你的意思。可以试试说：「图书馆的无障碍卫生间门锁坏了」「我需要有人陪我去食堂」「从学生公寓到图书馆怎么走」「查询我的报修进度」。',
+      '没太听懂你的意思。可以试试说：「图书教育中心的无障碍卫生间门锁坏了」「我需要有人陪我去师生活动中心」「从图书教育中心到信智大楼怎么走」「查询我的报修进度」。',
   }
 }
 
@@ -348,7 +343,8 @@ function needsCorrection(res) {
 
 // 解析链路：语音输入先 DeepSeek 词表纠错 → decision model 两段式（任务分类 → 枚举槽位）
 // → 失败/可疑时规则解析兜底；纠错结果放在返回值的 correction 字段
-export async function parseText(text, { voice = false } = {}) {
+// facilityList 传 store.facilities 可让管理员新录入的点位也参与槽位枚举
+export async function parseText(text, { voice = false, facilityList = facilities } = {}) {
   let working = text
   let correction = null
 
@@ -364,22 +360,23 @@ export async function parseText(text, { voice = false } = {}) {
 
   let res = null
   try {
-    res = await fetchDecision(working)
+    res = await fetchDecision(working, facilityList)
   } catch {}
 
   if (!voice && needsCorrection(res) && (await applyFix())) {
     try {
-      res = await fetchDecision(working)
+      res = await fetchDecision(working, facilityList)
     } catch {}
   }
 
   const wrap = (p) => (correction ? { ...p, correction: { from: text, ...correction } } : p)
-  if (res && res.ok) return wrap(fromDecision(res, working))
+  if (res && res.ok) return wrap(fromDecision(res, working, facilityList))
   return wrap({ ...parseByRules(working), source: 'rules' })
 }
 
-// 把解析结果里的 地点+设施类型 解析成具体设施点位
+// 把解析结果解析成具体设施点位：优先用 facilityId（同楼可能有多处同类点位），否则按 楼宇+类型
 export function resolveFacility(parsed, facilities) {
+  if (parsed.facilityId) return facilities.find((f) => f.id === parsed.facilityId) || null
   if (!parsed.locationId || !parsed.facilityType) return null
   return (
     facilities.find((f) => f.buildingId === parsed.locationId && f.type === parsed.facilityType) || null

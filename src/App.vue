@@ -1,11 +1,11 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import AgentPanel from './components/AgentPanel.vue'
 import GaoxinMap from './components/GaoxinMap.vue'
 import TicketPanel from './components/TicketPanel.vue'
 import RoutePanel from './components/RoutePanel.vue'
 import EscortPanel from './components/EscortPanel.vue'
-import { resetDemo } from './store.js'
+import { store, resetDemo, ROLE_TABS, ROLE_LABEL } from './store.js'
 
 const tab = ref('agent')
 const routePrefill = ref(null)
@@ -17,6 +17,19 @@ const tabs = [
   { id: 'route', label: '路线建议' },
   { id: 'escort', label: '志愿者陪行' },
 ]
+
+const roleList = ['disabled', 'volunteer', 'admin'].map((id) => ({ id, label: ROLE_LABEL[id] }))
+
+const visibleTabs = computed(() => {
+  const allowed = ROLE_TABS[store.role] || ROLE_TABS.disabled
+  return tabs.filter((t) => allowed.includes(t.id))
+})
+
+function setRole(id) {
+  store.role = id
+  const allowed = ROLE_TABS[id]
+  if (!allowed.includes(tab.value)) tab.value = allowed[0]
+}
 
 function go(id, opts) {
   if (id === 'route' && opts) routePrefill.value = { ...opts, ts: Date.now() }
@@ -42,7 +55,7 @@ function onReset() {
       </div>
       <nav class="tabs">
         <button
-          v-for="t in tabs"
+          v-for="t in visibleTabs"
           :key="t.id"
           class="tab"
           :class="{ active: tab === t.id }"
@@ -51,6 +64,16 @@ function onReset() {
           {{ t.label }}
         </button>
       </nav>
+      <div class="role-switch" aria-label="身份切换">
+        <button
+          v-for="r in roleList"
+          :key="r.id"
+          :class="{ active: store.role === r.id }"
+          @click="setRole(r.id)"
+        >
+          {{ r.label }}
+        </button>
+      </div>
       <button class="btn btn-ghost btn-sm" @click="onReset">重置演示</button>
     </div>
   </header>

@@ -23,6 +23,11 @@ const ticketBadge = { pending: 'badge-fault', repairing: 'badge-warn', done: 'ba
 
 const selectedId = ref(null)
 
+// 管理员新录入的点位没有地图坐标（无 x/y），不在地图上标注
+const markerFacilities = computed(() =>
+  store.facilities.filter((f) => typeof f.x === 'number' && typeof f.y === 'number')
+)
+
 const edgeLines = computed(() =>
   edges.map((e) => {
     const a = buildingCenter(e.from)
@@ -88,8 +93,8 @@ function report() {
     <div class="map-box">
       <svg viewBox="0 0 800 500" role="img" aria-label="校园无障碍地图">
         <rect x="0" y="0" width="800" height="500" rx="26" fill="#f3ebde" />
-        <circle cx="48" cy="255" r="32" fill="#e7eeda" />
-        <circle cx="752" cy="250" r="40" fill="#e7eeda" />
+        <circle cx="70" cy="90" r="30" fill="#e7eeda" />
+        <circle cx="735" cy="450" r="36" fill="#e7eeda" />
         <g v-for="l in landmarks" :key="l.name">
           <template v-if="l.type === 'lake'">
             <ellipse :cx="l.x" :cy="l.y" rx="26" ry="11" fill="#d8e6e2" stroke="#c3d6d1" />
@@ -182,7 +187,7 @@ function report() {
         </g>
 
         <g
-          v-for="f in store.facilities"
+          v-for="f in markerFacilities"
           :key="f.id"
           class="marker"
           :class="{ clickable: interactive }"

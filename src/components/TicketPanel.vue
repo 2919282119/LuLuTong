@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { buildings, ticketStatusLabel } from '../data/seed.js'
 import {
   store,
@@ -10,9 +10,12 @@ import {
   formatTime,
 } from '../store.js'
 
-const props = defineProps({
-  prefill: { type: Object, default: null },
-})
+const isAdmin = computed(() => store.role === 'admin')
+const panelSub = computed(() =>
+  isAdmin.value
+    ? '维修管理员：查看报障工单并更新处理状态（待处理 → 维修中 → 已完成）'
+    : '提交设施故障，管理员处理后会更新状态，路线建议自动绕行'
+)
 
 const facilityId = ref('')
 const description = ref('')
@@ -77,13 +80,6 @@ function closeCamera() {
 }
 
 onBeforeUnmount(closeCamera)
-
-watch(
-  () => props.prefill,
-  (p) => {
-    if (p && p.facilityId) facilityId.value = p.facilityId
-  }
-)
 
 const groupedFacilities = computed(() =>
   buildings
@@ -151,7 +147,7 @@ function submit() {
     description: description.value.trim(),
     photo: photo.value,
   })
-  showToast(`工单 ${t.id} 已提交，地图点位已标记为故障`)
+  showToast(`工单 ${t.id} 已提交，设施状态已更新为「故障」`)
   description.value = ''
   clearPhoto()
 }
@@ -175,10 +171,10 @@ function ticketFacility(t) {
 <template>
   <div>
     <h2 class="panel-title">报障工单</h2>
-    <p class="panel-sub">提交设施故障，后勤人员推进处理，状态实时同步到地图与路线</p>
+    <p class="panel-sub">{{ panelSub }}</p>
 
     <div class="layout">
-      <section class="card form-card">
+      <section v-if="!isAdmin" class="card form-card">
         <h3 class="section-title">提交报障</h3>
         <div class="field">
           <label>故障点位</label>
@@ -220,14 +216,6 @@ function ticketFacility(t) {
       <section class="list-col">
         <div class="row-wrap" style="margin-bottom: 12px">
           <div class="seg">
-            <button :class="{ active: store.role === 'user' }" @click="store.role = 'user'">
-              提交人视角
-            </button>
-            <button :class="{ active: store.role === 'logistics' }" @click="store.role = 'logistics'">
-              后勤视角
-            </button>
-          </div>
-          <div class="seg">
             <button
               v-for="f in filters"
               :key="f.id"
@@ -238,8 +226,8 @@ function ticketFacility(t) {
             </button>
           </div>
         </div>
-        <p v-if="store.role === 'logistics'" class="hint">
-          后勤视角：可推进工单状态（待处理 → 维修中 → 已完成），完成后设施自动恢复「正常」
+        <p v-if="isAdmin" class="hint">
+          点击「开始维修 / 完成维修」更新工单状态，完成后设施自动恢复「正常」；录入新无障碍点位请到「无障碍地图」页，选好楼宇和楼层后在地图上点击标注
         </p>
 
         <div v-if="!filteredTickets.length" class="card empty">暂无工单</div>
@@ -249,7 +237,7 @@ function ticketFacility(t) {
               <strong>{{ t.id }}</strong>
               <span class="badge" :class="ticketBadge[t.status]">{{ ticketStatusLabel[t.status] }}</span>
             </div>
-            <template v-if="store.role === 'logistics' && t.status !== 'done'">
+            <template v-if="isAdmin && t.status !== 'done'">
               <button class="btn btn-primary btn-sm" @click="advanceTicket(t.id)">
                 {{ t.status === 'pending' ? '开始维修' : '完成维修' }}
               </button>

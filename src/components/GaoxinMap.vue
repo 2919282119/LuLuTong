@@ -1,8 +1,10 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { createClassroomLayer, roomsForFloor } from '../lib/classroomLayer.js'
+import { buildings, facilityTypes } from '../data/seed.js'
+import { store, addFacility } from '../store.js'
 import campusGeo from '../data/gaoxin-campus.json'
 import labelGeo from '../data/gaoxin-labels.json'
 import {
@@ -62,6 +64,131 @@ let labelMode = null
 let highlighted = []
 const layersByGroup = {}
 const metaByGroup = {}
+
+// ---------- 维修管理员：无障碍点位标注 ----------
+const GLYPH = { ramp: '坡', elevator: '梯', restroom: '卫', lowWindow: '窗' }
+const STATUS_COLOR = { ok: '#4e9a6b', fault: '#c94f3d', occupied: '#c98f1e' }
+
+const isAdmin = computed(() => store.role === 'admin')
+const facilityName = ref('')
+const facilityType = ref('')
+const marking = ref(false)
+const pendingLatLng = ref(null)
+const facilityMsg = ref('')
+let facilityLayer = null
+let pendingMarker = null
+let facilityMsgTimer = null
+
+function groupToBuildingId(group) {
+  return buildings.find((b) => b.name === group)?.id || null
+}
+
+// 当前选中楼宇+楼层的点位标记（所有角色可见；管理员录入后其他角色切回即可看到）
+function renderFacilityMarkers() {
+  if (!map || !facilityLayer) return
+  facilityLayer.clearLayers()
+  const key = selectedGroup.value
+  const floor = activeFloorData.value?.label
+  if (!key || !floor) return
+  const bid = groupToBuildingId(key)
+  for (const f of store.facilities) {
+    if (f.buildingId !== bid || f.floor !== floor || f.lat == null || f.lng == null) continue
+    L.marker([f.lat, f.lng], {
+      keyboard: false,
+      icon: L.divIcon({
+        className: 'facility-marker',
+        html: `<span class="facility-dot" style="background:${STATUS_COLOR[f.status] || '#4e9a6b'}">${GLYPH[f.type] || '点'}</span>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      }),
+    })
+      .bindTooltip(`${f.name} · ${f.floor}`, { direction: 'top' })
+      .addTo(facilityLayer)
+  }
+}
+
+function renderPendingMarker() {
+  if (!map) return
+  if (pendingMarker) {
+    map.removeLayer(pendingMarker)
+    pendingMarker = null
+  }
+  if (!pendingLatLng.value) return
+  pendingMarker = L.marker([pendingLatLng.value.lat, pendingLatLng.value.lng], {
+    keyboard: false,
+    icon: L.divIcon({
+      className: 'facility-marker is-pending',
+      html: `<span class="facility-dot pending">${GLYPH[facilityType.value] || '＋'}</span>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+    }),
+  }).addTo(map)
+}
+
+function clearFacilityPending() {
+  pendingLatLng.value = null
+  marking.value = false
+  map?.getContainer().classList.remove('is-marking')
+  renderPendingMarker()
+}
+
+function toggleMarking() {
+  if (marking.value) {
+    clearFacilityPending()
+    return
+  }
+  if (!isAdmin.value || !activeFloorData.value) return
+  marking.value = true
+  map.getContainer().classList.add('is-marking')
+  facilityMsg.value = '在楼层图上点击要标注的位置'
+}
+
+function onFacilityMapClick(e) {
+  if (!marking.value) return
+  pendingLatLng.value = { lat: e.latlng.lat, lng: e.latlng.lng }
+  renderPendingMarker()
+  facilityMsg.value = '已选点，可再次点击地图调整位置'
+}
+
+const canConfirmFacility = computed(
+  () =>
+    isAdmin.value &&
+    !!facilityName.value.trim() &&
+    !!facilityType.value &&
+    !!pendingLatLng.value &&
+    !!activeFloorData.value
+)
+
+function confirmFacility() {
+  if (!canConfirmFacility.value) return
+  const bid = groupToBuildingId(selectedGroup.value)
+  if (!bid) return
+  const f = addFacility({
+    name: facilityName.value.trim(),
+    type: facilityType.value,
+    buildingId: bid,
+    floor: activeFloorData.value.label,
+    lat: pendingLatLng.value.lat,
+    lng: pendingLatLng.value.lng,
+  })
+  facilityName.value = ''
+  facilityType.value = ''
+  clearFacilityPending()
+  clearTimeout(facilityMsgTimer)
+  facilityMsg.value = `已录入点位：${f.name}（${f.floor}）`
+  facilityMsgTimer = setTimeout(() => (facilityMsg.value = ''), 4000)
+  renderFacilityMarkers()
+}
+
+watch(
+  () => store.facilities,
+  () => renderFacilityMarkers(),
+  { deep: true }
+)
+watch(isAdmin, (admin) => {
+  if (!admin) clearFacilityPending()
+  renderFacilityMarkers()
+})
 
 const selected = computed(() => {
   const key = selectedGroup.value
@@ -153,9 +280,11 @@ function selectGroup(name) {
 function selectFloor(index) {
   activeFloor.value = index
   activeRoom.value = null
+  clearFacilityPending()
   classroomLayer.show(floorRooms.value)
   fitFloor()
   updateLabels()
+  renderFacilityMarkers()
 }
 
 function fitFloor() {
@@ -172,6 +301,7 @@ function fitFloor() {
 }
 
 function selectRoom(id) {
+  if (marking.value) return
   activeRoom.value = activeRoom.value === id ? null : id
   const bounds = classroomLayer.focus(activeRoom.value)
   if (activeRoom.value) fitView(bounds, 22)
@@ -188,6 +318,7 @@ function resetView() {
   classroomLayer.show([])
   fitView(CAMPUS_BOUNDS, 17)
   updateLabels()
+  renderFacilityMarkers()
 }
 
 function openFloorViewer() {
@@ -227,7 +358,10 @@ function onEachBuilding(feature, layer) {
     direction: 'top',
     className: 'building-tooltip',
   })
-  layer.on('click', () => selectGroup(p.group))
+  layer.on('click', () => {
+    if (marking.value) return
+    selectGroup(p.group)
+  })
   layer.on('tooltipopen', () => {
     if (selectedGroup.value === p.group && activeFloorData.value) layer.closeTooltip()
   })
@@ -257,7 +391,12 @@ function makeLabelMarker(feature) {
       iconAnchor: [0, 0],
     }),
   })
-  if (p.classroom) marker.on('click', () => selectGroup(p.name))
+  if (p.classroom) {
+    marker.on('click', () => {
+      if (marking.value) return
+      selectGroup(p.name)
+    })
+  }
   return marker
 }
 
@@ -332,6 +471,8 @@ onMounted(() => {
   }).addTo(map)
 
   classroomLayer = createClassroomLayer(map, selectRoom)
+  facilityLayer = L.layerGroup().addTo(map)
+  map.on('click', onFacilityMapClick)
   buildLabels()
   map.on('zoomend', updateLabels)
 
@@ -344,6 +485,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  clearTimeout(facilityMsgTimer)
   if (map) {
     map.remove()
     map = null
@@ -421,6 +563,41 @@ onBeforeUnmount(() => {
         </template>
 
         <p v-else class="no-floor">该楼暂未收录教室平面图，可在下方查看校园总平面图。</p>
+
+        <div v-if="isAdmin && activeFloorData" class="facility-form">
+          <div class="facility-head">
+            <strong>录入无障碍点位</strong>
+            <span>{{ selected.name }} · {{ activeFloorData.label }}</span>
+          </div>
+          <input
+            v-model="facilityName"
+            class="facility-input"
+            placeholder="如：图书教育中心2F无障碍卫生间"
+          />
+          <div class="facility-row">
+            <select v-model="facilityType" class="facility-select">
+              <option value="" disabled>点位类型</option>
+              <option v-for="(label, t) in facilityTypes" :key="t" :value="t">{{ label }}</option>
+            </select>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm facility-mark-btn"
+              :class="{ 'is-marking': marking }"
+              @click="toggleMarking"
+            >
+              {{ marking ? '取消选点' : pendingLatLng ? '重新选点' : '在地图上选点' }}
+            </button>
+          </div>
+          <p v-if="facilityMsg" class="facility-msg">{{ facilityMsg }}</p>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm facility-confirm"
+            :disabled="!canConfirmFacility"
+            @click="confirmFacility"
+          >
+            确认录入
+          </button>
+        </div>
       </div>
 
       <p v-else class="side-hint">
@@ -505,6 +682,104 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   z-index: 0;
+}
+
+.gaoxin-map.is-marking {
+  cursor: crosshair;
+}
+
+.facility-form {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.facility-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.facility-head span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.facility-input,
+.facility-select {
+  width: 100%;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 13.5px;
+  background: #fffdfb;
+  outline: none;
+}
+
+.facility-row {
+  display: flex;
+  gap: 8px;
+}
+
+.facility-row .facility-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.facility-mark-btn {
+  flex-shrink: 0;
+}
+
+.facility-mark-btn.is-marking {
+  border-color: var(--primary);
+  color: var(--primary-dark);
+}
+
+.facility-msg {
+  font-size: 12.5px;
+  color: var(--primary-dark);
+  background: var(--primary-soft);
+  border-radius: 8px;
+  padding: 5px 9px;
+}
+
+.facility-confirm {
+  width: 100%;
+}
+
+.facility-confirm:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+:deep(.facility-marker) {
+  background: transparent;
+  border: none;
+}
+
+:deep(.facility-dot) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+:deep(.facility-dot.pending) {
+  background: var(--primary);
+  width: 26px;
+  height: 26px;
 }
 
 .map-side {

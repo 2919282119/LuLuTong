@@ -15,9 +15,9 @@ import { suggestRoute } from '../lib/route.js'
 const emit = defineEmits(['navigate'])
 
 const examples = [
-  '图书馆的无障碍卫生间门锁坏了',
-  '我需要有人陪我去食堂',
-  '从学生公寓到图书馆怎么走',
+  '图书教育中心的无障碍卫生间门锁坏了',
+  '我需要有人陪我去师生活动中心',
+  '从图书教育中心到信智大楼怎么走',
   '查询我的报修进度',
 ]
 
@@ -114,7 +114,7 @@ async function processText(text, viaVoice) {
   phase.value = 'thinking'
   errMsg.value = ''
   try {
-    const parsed = await parseText(text, { voice: !!viaVoice })
+    const parsed = await parseText(text, { voice: !!viaVoice, facilityList: store.facilities })
     if (parsed.correction) userMsg.correction = parsed.correction
     handleParsed(parsed, parsed.correction ? parsed.correction.text : text)
   } catch (e) {
@@ -362,7 +362,7 @@ function routeOf(card) {
             ref="inputEl"
             v-model="input"
             class="input grow"
-            placeholder="也可以打字，例如：图书馆的无障碍卫生间门锁坏了"
+            placeholder="也可以打字，例如：图书教育中心的无障碍卫生间门锁坏了"
             @keydown.enter="sendText()"
           />
           <button

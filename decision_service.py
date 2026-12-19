@@ -68,7 +68,7 @@ def _classify(client, text):
 def _slot_questions(task, buildings, facilities):
     b_crit = {b["id"]: b.get("desc") or b["name"] for b in buildings}
     b_crit["none"] = "未提及楼宇，或提到的楼宇不在上述列表中"
-    f_crit = {f["id"]: f["name"] for f in facilities}
+    f_crit = {f["id"]: f.get("desc") or f["name"] for f in facilities}
     f_crit["none"] = "未提及具体设施，或无法从上述列表中确定唯一一个"
 
     def q_building(instr):

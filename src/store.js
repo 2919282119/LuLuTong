@@ -6,14 +6,22 @@ import {
   initialEscorts,
 } from './data/seed.js'
 
-const KEY = 'wuaixiaoyuan_v2'
+const KEY = 'wuaixiaoyuan_v3'
 
 export const buildingMap = Object.fromEntries(buildings.map((b) => [b.id, b]))
 
+// 三类用户：残障人士（现有全部功能）、志愿者（报障+接任务）、维修管理员（查看和更新报障状态）
+export const ROLE_TABS = {
+  disabled: ['agent', 'map', 'tickets', 'route', 'escort'],
+  volunteer: ['tickets', 'escort'],
+  admin: ['tickets', 'map'],
+}
+export const ROLE_LABEL = { disabled: '残障人士', volunteer: '志愿者', admin: '维修管理员' }
+
 function freshState() {
   return {
-    version: 2,
-    role: 'user',
+    version: 3,
+    role: 'disabled',
     facilities: seedFacilities.map((f) => ({ ...f })),
     tickets: initialTickets.map((t) => ({ ...t })),
     escorts: initialEscorts.map((e) => ({ ...e })),
@@ -25,7 +33,10 @@ function load() {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const d = JSON.parse(raw)
-      if (d && d.version === 2) return d
+      if (d && d.version === 3) {
+        if (!ROLE_TABS[d.role]) d.role = 'disabled'
+        return d
+      }
     }
   } catch {}
   return null
@@ -46,6 +57,24 @@ watch(
 const maxNum = (list) => Math.max(1002, ...list.map((x) => parseInt(x.id.replace(/\D/g, ''), 10) || 0))
 let ticketSeq = maxNum(store.tickets) + 1
 let escortSeq = maxNum(store.escorts) + 1
+let facilitySeq = Math.max(...store.facilities.map((f) => parseInt(f.id.replace(/\D/g, ''), 10) || 0)) + 1
+
+// 维修管理员录入新无障碍点位（GaoxinMap 点击标注带 lat/lng；无 SVG x/y 不在路线页示意图上标注，不参与路线阻断）
+export function addFacility({ name, type, buildingId, floor = '', note = '', lat = null, lng = null }) {
+  const f = {
+    id: 'f' + facilitySeq++,
+    name: name.trim(),
+    type,
+    buildingId,
+    floor: (floor || '').trim(),
+    status: 'ok',
+    note: note.trim() || undefined,
+    lat,
+    lng,
+  }
+  store.facilities.push(f)
+  return f
+}
 
 export function facilityById(id) {
   return store.facilities.find((f) => f.id === id)

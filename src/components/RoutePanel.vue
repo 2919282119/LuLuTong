@@ -11,8 +11,8 @@ const props = defineProps({
   prefill: { type: Object, default: null },
 })
 
-const fromId = ref('dorm')
-const toId = ref('lib')
+const fromId = ref('sh')
+const toId = ref('xz')
 
 watch(
   () => props.prefill,
