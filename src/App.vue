@@ -19,7 +19,8 @@ const tabs = [
 ]
 
 function go(id, opts) {
-  if (id === 'route' && opts) routePrefill.value = { ...opts, ts: Date.now() }
+  // 助手给出的地点 ID 属于示意校区，不能直接用于高新校区路网。
+  routePrefill.value = id === 'route' && opts ? { ...opts, ts: Date.now() } : null
   tab.value = id
 }
 
@@ -57,13 +58,28 @@ function onReset() {
 
   <main class="container">
     <AgentPanel v-show="tab === 'agent'" @navigate="go" />
-    <template v-if="tab === 'map'">
-      <h2 class="panel-title">高新校区地图</h2>
-      <p class="panel-sub">选择楼宇和楼层，在地图上查看教室位置。教室边界根据教务处示意图估算，仅供参考。</p>
-      <GaoxinMap />
+    <template v-if="tab === 'map' || (tab === 'route' && !routePrefill)">
+      <h2 class="panel-title">{{ tab === 'map' ? '高新校区地图' : '高新校区导航' }}</h2>
+      <p v-if="tab === 'map'" class="panel-sub">选择楼宇和楼层查看教室，或进入校内导航规划路线。教室边界根据教务处示意图估算。</p>
+      <p v-else class="panel-sub">在地图上选择起点和终点，沿校内道路规划室外路线。无障碍通行条件尚未核实。</p>
+      <GaoxinMap :routing="tab === 'route'" @navigate="go" />
     </template>
     <TicketPanel v-show="tab === 'tickets'" />
-    <RoutePanel v-show="tab === 'route'" :prefill="routePrefill" @navigate="go" />
+    <button v-if="routePrefill" class="btn btn-ghost btn-sm" @click="go('route')">
+      切换到高新校区导航
+    </button>
+    <details v-show="tab === 'route'" class="route-demo" :open="!!routePrefill">
+      <summary>查看示意校区的设施故障绕行演示</summary>
+      <RoutePanel :prefill="routePrefill" @navigate="go" />
+    </details>
     <EscortPanel v-show="tab === 'escort'" />
   </main>
 </template>
+
+<style scoped>
+.route-demo summary {
+  margin: 20px 0;
+  cursor: pointer;
+  color: #87402a;
+}
+</style>
