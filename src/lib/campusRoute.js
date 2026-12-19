@@ -2,7 +2,7 @@
 const north = Math.PI * 6371000 / 180
 const east = north * Math.cos(31.82 * Math.PI / 180)
 const delta = (a, b) => [(b[0] - a[0]) * east, (b[1] - a[1]) * north]
-const distance = (a, b) => Math.hypot(...delta(a, b))
+export const distance = (a, b) => Math.hypot(...delta(a, b))
 
 // 只限制校区路网的覆盖范围，给各校门留出少量点选余量。
 export function inCampus([lon, lat]) {
@@ -16,6 +16,11 @@ function projection(point, [a, b]) {
   if (t <= 0) return a
   if (t >= 1) return b
   return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+}
+
+export function distanceToRing(point, ring) {
+  if (inside(point, ring)) return 0
+  return Math.min(...ring.slice(1).map((b, i) => distance(point, projection(point, [ring[i], b]))))
 }
 
 function side([x, y], [u, v], [a, b]) {
@@ -93,9 +98,20 @@ function snap(point, edges, barriers) {
   return candidates.find(({ at }) => !obstacles.some(ring => crosses(point, at, ring))) || candidates[0]
 }
 
-function shortestPath(graph, start, end) {
+export function roadOffset(features, point) {
+  const rings = kind => features.filter(f => f.properties.kind === kind).map(f => f.geometry.coordinates[0])
+  const buildings = rings('building')
+  const { edges } = buildNetwork(features, buildings)
+  return snap(point, edges, buildings.concat(rings('water')))?.offset ?? Infinity
+}
+
+function shortestPath(graph, start, end, blocked) {
+  // 只封锁实际经过停用大门的区间，允许起终点位于大门同侧。
+  const closed = (a, b) => blocked.some(point =>
+    distance(a, b) > 0 && distance(point, projection(point, [a, b])) < 0.1)
+
   // 每次查询仅临时接入两个投影点，不修改共享路网。
-  if (start.edge === end.edge) return [start.at, end.at]
+  if (start.edge === end.edge && !closed(start.at, end.at)) return [start.at, end.at]
   const neighbors = new Map(graph)
   for (const { at, edge } of [start, end]) {
     if (edge.includes(at)) continue
@@ -115,6 +131,7 @@ function shortestPath(graph, start, end) {
       return path.reverse()
     }
     for (const v of neighbors.get(u)) {
+      if (closed(u, v)) continue
       const next = costs.get(u) + distance(u, v)
       if (next >= (costs.get(v) ?? Infinity)) continue
       costs.set(v, next)
@@ -151,16 +168,88 @@ export function createCampusRouter(features) {
   const buildings = rings('building')
   const barriers = buildings.concat(rings('water'))
   const { graph, edges } = buildNetwork(features, buildings)
-  return function plan(from, to) {
+  const describe = f => f.note ? f.name + '（' + f.note + '）' : f.name
+  const parts = features.filter(f => f.properties.kind === 'building' && f.properties.name)
+  function access(point, place, facilities, role) {
+    const wing = place?.wing || parts.find(f => inside(point, f.geometry.coordinates[0]))?.properties.name
+    const level = place?.level || 1
+    const notes = []
+    if (!wing) return { point, notes }
+    const here = facilities.filter(f => f.wing === wing)
+    const usable = type => here.filter(f => f.type === type && f.status === 'ok')
+    const nearest = (list, target) => list.sort((a, b) => distance(a.point, target) - distance(b.point, target))[0]
+    let lift
+    if (level !== 1) {
+      lift = nearest(usable('elevator').filter(f => f.floors.includes(1) && f.floors.includes(level)), point)
+      if (!lift) notes.push(`${role}缺少已知可用的 1F 至 ${level}F 电梯，跨层通行待确认。`)
+    }
+    // 楼内不画虚构通道。选取靠近目标或目标电梯的可用大门，室外路网接到门旁。
+    const gate = nearest(usable('gate').filter(f => f.floors.includes(1)), lift?.point || point)
+    if (gate) notes.push(`${role}入口 · ${describe(gate)}`)
+    else notes.push(`${role}没有已知可用的无障碍大门，仅定位到楼外道路。`)
+    if (lift) notes.push(`${role}电梯 · ${describe(lift)}（1F ↔ ${level}F）`)
+    const doors = here.filter(f => f.type === 'gate' && f.floors.includes(1))
+    const closed = doors.length && doors.every(f => f.status === 'closed')
+    return { point: gate?.point || point, notes, gate, lift, closed }
+  }
+
+  return function plan(from, to, options = {}) {
     if (!inCampus(from) || !inCampus(to)) return { error: '请在高新校区范围内选点。' }
     if (distance(from, to) < 0.5) return { error: '起点和终点重合，请重新选点。' }
     if (!edges.length) return { error: '当前没有可用的校内道路。' }
-    const start = snap(from, edges, barriers)
-    const end = snap(to, edges, barriers)
-    const path = shortestPath(graph, start, end)
-    if (!path) return { error: '未找到连通的校内道路，请调整选点。' }
-    const steps = directions(path)
+    const { accessible, origin, destination, viaToilet, facilities = [] } = options
+    const notes = []
+    const blocked = []
+    let startPoint = from, endPoint = to
+    if (accessible) {
+      const a = access(from, origin, facilities, '起点')
+      const b = access(to, destination, facilities, '终点')
+      if (a.closed || b.closed) {
+        return { error: (a.closed ? '起点' : '终点') + '已标注的一层无障碍大门均不可用，请确认其他入口或调整选点。' }
+      }
+      startPoint = a.point
+      endPoint = b.point
+      notes.push(...a.notes, ...b.notes)
+      // 只有明确标注在道路上的大门可以封路。楼门、电梯和厕所不能阻断旁边的道路。
+      for (const f of facilities) {
+        if (f.type !== 'gate' || f.wing || f.status !== 'closed') continue
+        const gate = snap(f.point, edges, barriers)
+        if (gate.offset <= 8) blocked.push(gate.at)
+      }
+      if (blocked.length) notes.push(`已排除 ${blocked.length} 处标记为不可用的道路大门。`)
+      if (!notes.length) notes.push('暂无适用于这段行程的出入口信息，按现有室外路网规划。')
+    }
+    const start = snap(startPoint, edges, barriers)
+    const end = snap(endPoint, edges, barriers)
+    let path = shortestPath(graph, start, end, blocked)
+    if (!path) return { error: '未找到可通行的连通道路，请检查大门状态或调整选点。' }
+
+    let stop
+    if (accessible && viaToilet) {
+      let best = Infinity
+      for (const f of facilities) {
+        if (f.type !== 'accessibleToilet' || f.status !== 'ok') continue
+        const entry = access(f.point, { wing: f.wing, level: f.floors[0] }, facilities, '途经点')
+        if (f.floors[0] !== 1 && !entry.lift) continue
+        if (entry.closed) continue
+        const at = snap(entry.point, edges, barriers)
+        const first = shortestPath(graph, start, at, blocked)
+        const last = shortestPath(graph, at, end, blocked)
+        if (!first || !last) continue
+        const candidate = first.concat(last.slice(1))
+        const cost = candidate.reduce((sum, p, i) => i ? sum + distance(candidate[i - 1], p) : 0, 0) + 2 * at.offset
+        if (cost >= best) continue
+        best = cost
+        path = candidate
+        stop = { facility: f, point: entry.point, at: at.at, offset: at.offset, notes: entry.notes, index: first.length - 1 }
+      }
+      if (!stop) return { error: '未找到符合条件的可用无障碍厕所。请补充设施信息或取消途经要求。' }
+      notes.push(`途经 · ${describe(stop.facility)} · ${stop.facility.floors[0]}F，距道路约 ${Math.round(stop.offset)} 米`, ...stop.notes)
+    }
+    const steps = stop
+      ? [...directions(path.slice(0, stop.index + 1)), { stop: stop.facility.name, meters: 0 }, ...directions(path.slice(stop.index))]
+      : directions(path)
     const meters = steps.reduce((sum, step) => sum + step.meters, 0)
-    return { path, meters, steps, fromOffset: start.offset, toOffset: end.offset }
+    return { path, meters, steps, fromOffset: start.offset, toOffset: end.offset, startPoint, endPoint, notes, stop }
   }
 }

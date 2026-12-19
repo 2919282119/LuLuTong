@@ -147,7 +147,7 @@ function submit() {
     description: description.value.trim(),
     photo: photo.value,
   })
-  showToast(`工单 ${t.id} 已提交，设施状态已更新为「故障」`)
+  showToast(`工单 ${t.id} 已提交，设施状态已更新为「不可用」`)
   description.value = ''
   clearPhoto()
 }
@@ -227,7 +227,7 @@ function ticketFacility(t) {
           </div>
         </div>
         <p v-if="isAdmin" class="hint">
-          点击「开始维修 / 完成维修」更新工单状态，完成后设施自动恢复「正常」；录入新无障碍点位请到「无障碍地图」页，选好楼宇和楼层后在地图上点击标注
+          点击「开始维修 / 完成维修」更新工单状态，完成后设施自动恢复可用；录入或更新校内无障碍设施，请到「无障碍地图」页使用「添加设施 / 设施管理」，报障和残章导航会同步使用最新状态。
         </p>
 
         <div v-if="!filteredTickets.length" class="card empty">暂无工单</div>
