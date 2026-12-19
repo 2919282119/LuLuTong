@@ -4,7 +4,7 @@ import fs from 'node:fs'
 const SHOTS = '.verify'
 fs.mkdirSync(SHOTS, { recursive: true })
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
 page.on('pageerror', (e) => console.error('PAGE ERROR:', e.message))
 page.on('console', (m) => {
@@ -43,12 +43,18 @@ await page.click('button:has-text("发布陪行求助")')
 await page.waitForSelector('text=已发布 PE')
 await shot('agent-escort-created')
 
-// 4. 地图：点位状态 + 点击详情
+// 4. 地图：GeoJSON 教室、楼层切换与复位
 await page.click('.tab:has-text("无障碍地图")')
-await page.waitForTimeout(400)
-await page.click('.marker.clickable >> nth=0')
-await page.waitForTimeout(200)
+await page.click('.quick-chip:has-text("图书教育中心")')
+await page.waitForSelector('path.indoor-room')
+await page.click('.room-list button:has-text("GT-B101")')
+await page.waitForSelector('.room-label.is-active:has-text("GT-B101")')
 await shot('map-detail')
+await page.click('.floor-tab:has-text("2F")')
+await page.waitForSelector('.room-list button:has-text("GT-B201")')
+await page.waitForSelector('.room-label.is-active', { state: 'detached' })
+await page.click('.side-head button')
+await page.waitForSelector('path.indoor-room', { state: 'detached' })
 
 // 5. 工单：列表 + 后勤推进
 await page.click('.tab:has-text("报障工单")')

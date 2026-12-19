@@ -1,14 +1,13 @@
 <script setup>
 import { ref } from 'vue'
 import AgentPanel from './components/AgentPanel.vue'
-import CampusMap from './components/CampusMap.vue'
+import GaoxinMap from './components/GaoxinMap.vue'
 import TicketPanel from './components/TicketPanel.vue'
 import RoutePanel from './components/RoutePanel.vue'
 import EscortPanel from './components/EscortPanel.vue'
 import { resetDemo } from './store.js'
 
 const tab = ref('agent')
-const prefill = ref(null)
 
 const tabs = [
   { id: 'agent', label: '语音助手' },
@@ -22,15 +21,9 @@ function go(id) {
   tab.value = id
 }
 
-function goTicket(facilityId) {
-  prefill.value = { facilityId: facilityId || null, ts: Date.now() }
-  tab.value = 'tickets'
-}
-
 function onReset() {
   if (confirm('重置为初始演示数据？')) {
     resetDemo()
-    prefill.value = null
   }
 }
 </script>
@@ -63,11 +56,11 @@ function onReset() {
   <main class="container">
     <AgentPanel v-show="tab === 'agent'" @navigate="go" />
     <template v-if="tab === 'map'">
-      <h2 class="panel-title">校园无障碍地图</h2>
-      <p class="panel-sub">设施点位实时状态；点击点位查看详情并可直接报告问题</p>
-      <CampusMap @report="goTicket" />
+      <h2 class="panel-title">高新校区地图</h2>
+      <p class="panel-sub">选择楼宇和楼层，在地图上查看教室位置。教室边界根据教务处示意图估算，仅供参考。</p>
+      <GaoxinMap />
     </template>
-    <TicketPanel v-show="tab === 'tickets'" :prefill="prefill" />
+    <TicketPanel v-show="tab === 'tickets'" />
     <RoutePanel v-show="tab === 'route'" @navigate="go" />
     <EscortPanel v-show="tab === 'escort'" />
   </main>
