@@ -18,6 +18,8 @@ export const landmarks = [
 
 export const facilityTypes = {
   ramp: '坡道',
+  toilet: '普通厕所',
+  gate: '无障碍大门',
   elevator: '无障碍电梯',
   restroom: '无障碍卫生间',
   lowWindow: '低位窗口',

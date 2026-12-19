@@ -7,7 +7,7 @@ import RoutePanel from './components/RoutePanel.vue'
 import EscortPanel from './components/EscortPanel.vue'
 import { store, resetDemo, ROLE_TABS, ROLE_LABEL } from './store.js'
 
-const tab = ref('agent')
+const tab = ref(ROLE_TABS[store.role]?.[0] || 'agent')
 const routePrefill = ref(null)
 
 const tabs = [
@@ -83,8 +83,8 @@ function onReset() {
     <AgentPanel v-show="tab === 'agent'" @navigate="go" />
     <template v-if="tab === 'map' || (tab === 'route' && !routePrefill)">
       <h2 class="panel-title">{{ tab === 'map' ? '高新校区地图' : '高新校区导航' }}</h2>
-      <p v-if="tab === 'map'" class="panel-sub">选择楼宇和楼层查看教室，或进入校内导航规划路线。教室边界根据教务处示意图估算。</p>
-      <p v-else class="panel-sub">在地图上选择起点和终点，沿校内道路规划室外路线。无障碍通行条件尚未核实。</p>
+      <p v-if="tab === 'map'" class="panel-sub">选择楼宇和楼层查看教室，或进入校内导航；教室边界为示意估算。点击「添加设施 / 设施管理」可提交或维护校内无障碍设施。</p>
+      <p v-else class="panel-sub">在地图上选择起点和终点。残章导航会额外参考已标注的无障碍大门、电梯、楼宇入口和厕所。</p>
       <GaoxinMap :routing="tab === 'route'" @navigate="go" />
     </template>
     <TicketPanel v-show="tab === 'tickets'" />

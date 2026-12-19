@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { parseFloors } from '../src/lib/campusFacilities.js'
 import { createCampusRouter } from '../src/lib/campusRoute.js'
+
+assert.deepEqual(parseFloors('4，1,2、4', 'elevator'), [1, 2, 4])
+assert.equal(parseFloors('1', 'elevator'), null)
+assert.equal(parseFloors('1,2', 'toilet'), null)
+assert.equal(parseFloors('', 'gate'), null)
 
 const read = name => JSON.parse(readFileSync(new URL('../src/data/' + name, import.meta.url)))
 const road = (coordinates, highway = 'footway') => ({
@@ -57,3 +63,45 @@ for (const point of locations) {
   assert.deepEqual(route.path[0], west)
 }
 console.log('高新校区路径测试通过，已验证投影、最短路径、转向、异常选点及 ' + locations.length + ' 个校内点位')
+
+// 同一路段中间的道路大门停用，普通导航保持原状，残章导航在两点跨门时绕行。
+const gate = { type: 'gate', name: '中门', status: 'closed', point: [117.1215, 31.821], floors: [1] }
+const access = { accessible: true, facilities: [gate] }
+assert.deepEqual(plan(a, b, { facilities: [gate] }).path, [a, b])
+assert.deepEqual(plan(a, b, access).path, [a, d, c, b])
+const near = [117.1212, 31.821], far = [117.1218, 31.821]
+assert.deepEqual(plan(near, far, access).path, [near, a, d, c, b, far])
+assert.deepEqual(plan(a, near, access).path, [a, near])
+assert.ok(createCampusRouter([road([a, b])])(near, far, access).error)
+assert.deepEqual(plan(a, b, { ...access, facilities: [{ ...gate, status: 'ok' }] }).path, [a, b])
+assert.deepEqual(plan(a, b, { ...access, facilities: [{ ...gate, type: 'elevator' }] }).path, [a, b])
+assert.deepEqual(plan(a, b, { ...access, facilities: [{ ...gate, wing: '其他楼' }] }).path, [a, b])
+
+// 跨楼层只使用同分区、状态可用且停靠所需楼层的电梯，优先靠近电梯的入口。
+const wing = '测试楼'
+const door = { ...gate, wing, point: b, status: 'ok', name: '北门' }
+const south = { ...door, point: c, name: '南门' }
+const lift = { ...south, name: '客梯', type: 'elevator', floors: [1, 2] }
+const upstairs = { accessible: true, destination: { wing, level: 2 }, facilities: [door, south, lift] }
+assert.deepEqual(plan(a, b, upstairs).endPoint, c)
+assert.match(plan(a, b, upstairs).notes.join(), /客梯/)
+for (const change of [{ status: 'closed' }, { wing: '其他楼' }, { floors: [1, 3] }, { status: 'unknown' }]) {
+  const result = plan(a, b, { ...upstairs, facilities: [door, south, { ...lift, ...change }] })
+  assert.deepEqual(result.endPoint, b)
+  assert.match(result.notes.join(), /跨层通行待确认/)
+}
+assert.ok(plan(a, b, { ...upstairs, facilities: [{ ...door, status: 'closed' }] }).error)
+
+// 必选途经点不得用普通厕所、不可用设施或无法跨层的设施替代。
+const toilet = { ...south, point: d, wing: '', type: 'accessibleToilet', name: '独立卫生间' }
+const via = { accessible: true, viaToilet: true, facilities: [toilet] }
+const detour = plan(a, b, via)
+assert.ok(detour.path.includes(d))
+assert.ok(detour.meters > plan(a, b).meters)
+assert.ok(detour.steps.some(step => step.stop === toilet.name))
+for (const change of [{ status: 'unknown' }, { status: 'closed' }, { type: 'toilet' }, { wing, floors: [2] }]) {
+  assert.ok(plan(a, b, { ...via, facilities: [{ ...toilet, ...change }] }).error)
+}
+assert.deepEqual(plan(a, b, { ...via, accessible: false }).path, [a, b])
+assert.equal(plan(a, b, { ...via, facilities: [toilet, { ...toilet, name: '近处', point: near }] }).stop.facility.name, '近处')
+console.log('无障碍选路测试通过，覆盖道路封闭、出入口、电梯停层和途经无障碍厕所')
