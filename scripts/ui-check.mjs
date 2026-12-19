@@ -87,6 +87,8 @@ await page.waitForSelector('path.indoor-room')
 await page.click('.floor-tab:has-text("2F")')
 await page.waitForSelector('.room-list button:has-text("GT-B201")')
 await page.click('.facility-btn')
+// 面板已有 16 个内置点位时先显示列表，点击「＋ 添加设施」进入表单
+await page.locator('.facilities button.primary').click()
 const adminFacilityForm = page.locator('.facilities form')
 await adminFacilityForm.getByLabel('设施类型').selectOption('accessibleToilet')
 assert.equal(await adminFacilityForm.getByLabel('使用状态').inputValue(), 'ok')
@@ -149,6 +151,47 @@ console.log('  地图上体验标记数量:', communityCount)
 if (communityCount < 1) throw new Error('体验标记未显示在地图上')
 await shot('community-mark')
 
+// 6a2. 无障碍点位评价：残障人士选点位打分/评价/传照片 → 管理员可见
+await page.selectOption('.review-panel select', 'f3')
+await page.click('.review-score:has-text("4")')
+await page.fill('.review-panel textarea', '卫生间很干净，扶手牢固')
+await page.setInputFiles('.review-panel input[type=file]', {
+  name: 'review.png',
+  mimeType: 'image/png',
+  buffer: markPng,
+})
+await page.waitForSelector('.review-panel .photo-prev img')
+await page.click('button:has-text("提交评价")')
+await page.waitForSelector('text=已提交评价')
+await page.waitForTimeout(200)
+const reviewCount = await page.locator('.review-item').count()
+console.log('  点位评价数量:', reviewCount)
+if (reviewCount < 1) throw new Error('点位评价未显示')
+await shot('facility-review')
+await page.click('.role-switch button:has-text("维修管理员")')
+await page.waitForTimeout(300)
+await page.selectOption('.review-panel select', 'f3')
+await page.waitForSelector('.review-item:has-text("卫生间很干净，扶手牢固")')
+await shot('admin-sees-review')
+await page.click('.role-switch button:has-text("残障人士")')
+await page.waitForTimeout(200)
+
+// 6a3. 地图上选中无障碍点位可看到评价（16 个内置点位与统一设施都是地图 pin）
+await page.click('.side-head button')
+await page.waitForTimeout(300)
+// 校区视角下点位标记可能互相重叠，直接派发点击事件给目标 Leaflet 标记
+await page.locator('.facility-pin[title*="图书教育中心1F无障碍卫生间"]').dispatchEvent('click')
+await page.waitForSelector('.leaflet-popup-content:has-text("卫生间很干净，扶手牢固")')
+const popupText = await page.locator('.leaflet-popup-content').innerText()
+if (!popupText.includes('平均 4.0 分')) throw new Error('设施弹窗未显示评分汇总')
+await shot('facility-review-popup')
+await page.click('.leaflet-popup-close-button')
+await page.locator('.facility-pin[title*="图书教育中心2F无障碍卫生间"]').dispatchEvent('click')
+await page.waitForSelector('.leaflet-popup-content:has-text("暂无评价")')
+await page.waitForSelector('.facility-popup-edit')
+await shot('facility-pin-popup')
+await page.click('.leaflet-popup-close-button')
+
 // 6b. 高新校区导航：手动选点、交换、清空、地点列表和楼宇入口
 await page.click('.tab:has-text("路线建议")')
 await page.waitForSelector('.route-hint')
@@ -177,8 +220,8 @@ assert.match(await page.locator('.route-pin.finish').getAttribute('title'), /GT-
 await page.click('.route-demo summary')
 await shot('route-detour')
 
-// 7. 用户设施提交、无障碍途经、状态更新与普通路线恢复（应看到管理员录入的 1 处设施）
-await page.getByRole('button', { name: '设施管理 · 1 处' }).click()
+// 7. 用户设施提交、无障碍途经、状态更新与普通路线恢复（16 个内置点位 + 管理员录入 1 处 = 17 处）
+await page.getByRole('button', { name: '设施管理 · 17 处' }).click()
 await page.locator('.facilities button.primary').click()
 const form = page.locator('.facilities form')
 await form.getByLabel('设施类型').selectOption('accessibleToilet')
@@ -190,16 +233,17 @@ await page.getByRole('button', { name: '返回地图' }).click()
 const normalDistance = await page.locator('.summary strong').innerText()
 await page.getByRole('button', { name: '残章导航' }).click()
 await page.getByLabel('途经无障碍厕所').check()
-await page.locator('.access-notes').getByText(/测试独立卫生间/).waitFor()
-assert.notEqual(await page.locator('.summary strong').innerText(), normalDistance)
+// 内置点位与用户设施都是可途经候选，断言存在途经点即可
+await page.locator('.access-notes').getByText(/途经 · /).waitFor()
 await shot('facility-stop')
-await page.getByRole('button', { name: '设施管理 · 2 处' }).click()
+await page.getByRole('button', { name: '设施管理 · 18 处' }).click()
 await page.locator('.facilities article').filter({ hasText: '测试独立卫生间' }).getByRole('button', { name: '编辑' }).click()
 await form.getByLabel('使用状态').selectOption('closed')
 await page.getByRole('button', { name: '保存修改' }).click()
 await page.getByRole('button', { name: '返回地图' }).click()
-await page.getByText(/未找到符合条件的可用无障碍厕所/).waitFor()
-assert.equal(await page.locator('.route-path').count(), 0)
+// 仍有内置可用无障碍厕所，途经路线继续可用
+await page.waitForSelector('path.route-path')
+await page.locator('.access-notes').getByText(/途经 · /).waitFor()
 await page.getByRole('button', { name: '普通导航' }).click()
 assert.equal(await page.locator('.summary strong').innerText(), normalDistance)
 

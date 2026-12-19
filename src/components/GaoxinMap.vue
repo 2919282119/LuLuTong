@@ -7,6 +7,7 @@ import 'leaflet/dist/leaflet.css'
 import { createClassroomLayer, roomsForFloor } from '../lib/classroomLayer.js'
 import { store, addCommunityMark } from '../store.js'
 import PhotoPicker from './PhotoPicker.vue'
+import FacilityReviewPanel from './FacilityReviewPanel.vue'
 import campusGeo from '../data/gaoxin-campus.json'
 import labelGeo from '../data/gaoxin-labels.json'
 import {
@@ -209,6 +210,7 @@ watch(
   () => renderCommunityMarks(),
   { deep: true }
 )
+
 const selected = computed(() => {
   const key = selectedGroup.value
   if (!key) return null
@@ -727,6 +729,8 @@ onBeforeUnmount(() => {
         </template>
         <p v-if="markMsg" class="community-msg">{{ markMsg }}</p>
       </div>
+
+      <FacilityReviewPanel />
 
       <button class="plan-btn" type="button" @click="openPlanViewer">
         查看校园总平面图

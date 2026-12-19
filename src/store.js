@@ -2,6 +2,7 @@ import { reactive, watch } from 'vue'
 import {
   buildings,
   facilities as seedFacilities,
+  seedCampusFacilities,
   initialTickets,
   initialEscorts,
 } from './data/seed.js'
@@ -29,17 +30,23 @@ export const ROLE_TABS = {
 export const ROLE_LABEL = { disabled: '残障人士', volunteer: '志愿者', admin: '维修管理员' }
 
 function freshState() {
+  // 16 个内置无障碍点位也是统一设施（source: seed），用户与管理员在这里提交、编辑，残障导航直接读取它。
+  const campusFacilities = seedCampusFacilities.map((f) => ({
+    ...f,
+    point: [...f.point],
+    floors: [...f.floors],
+  }))
   return {
     version: VERSION,
     role: 'disabled',
-    // 高新校区设施只有一个数据源：用户与管理员都在这里提交、编辑，残章导航直接读取它。
-    campusFacilities: [],
+    campusFacilities,
     accessibleRouting: false,
-    // 下列示意数据进行报障、陪行和示意路线演示；校内设施的报障投影会同步追加到 facilities。
-    facilities: seedFacilities.map((f) => ({ ...f })),
+    // facilities 是统一设施的兼容投影（报障、语音枚举、示意路线用）
+    facilities: projectCampusFacilities(campusFacilities),
     tickets: initialTickets.map((t) => ({ ...t })),
     escorts: initialEscorts.map((e) => ({ ...e })),
     communityMarks: [],
+    facilityReviews: [],
   }
 }
 
@@ -65,7 +72,7 @@ function normalizeCampusFacilities(list) {
       floors: Array.isArray(f.floors) ? [...f.floors] : [],
       status: ['ok', 'closed', 'unknown'].includes(f.status) ? f.status : 'unknown',
       note: f.note || '',
-      source: f.source === 'admin' ? 'admin' : 'user',
+      source: ['admin', 'user', 'seed'].includes(f.source) ? f.source : 'user',
       updatedAt: f.updatedAt || Date.now(),
     })
   }
@@ -112,6 +119,11 @@ function fromLegacyReport(f) {
   }
 }
 
+// 16 个内置点位保留示意 SVG 坐标（路线页 CampusMap 用），随投影一起带出
+const seedSvgCoords = Object.fromEntries(
+  seedFacilities.filter((f) => typeof f.x === 'number').map((f) => [f.id, { x: f.x, y: f.y }])
+)
+
 // 把统一设施投影成报障工单、语音枚举和路线演示认识的兼容记录。只有能归入五栋演示楼宇的设施才投影。
 function projectCampusFacilities(list) {
   const projected = []
@@ -129,6 +141,7 @@ function projectCampusFacilities(list) {
       note: f.note || undefined,
       lat: f.point[1],
       lng: f.point[0],
+      ...(seedSvgCoords[f.id] || {}),
       // 投影随统一设施列表重建，不参与旧版管理员点位的迁移。
       campusSource: true,
     })
@@ -141,9 +154,15 @@ function restore(d) {
   const defaults = freshState()
   if (d.version === 2) {
     // 合并远程角色版之前，本机用 v2 key 保存过用户标注和导航模式，只迁移这两项新增状态。
+    const existing = normalizeCampusFacilities(d.campusFacilities)
+    const merged = normalizeCampusFacilities([
+      ...seedCampusFacilities.map((f) => ({ ...f, point: [...f.point], floors: [...f.floors] })),
+      ...existing,
+    ])
     return {
       ...defaults,
-      campusFacilities: normalizeCampusFacilities(d.campusFacilities),
+      campusFacilities: merged,
+      facilities: projectCampusFacilities(merged),
       accessibleRouting: !!d.accessibleRouting,
     }
   }
@@ -151,22 +170,38 @@ function restore(d) {
   const state = { ...defaults, ...d, version: VERSION }
   if (!ROLE_TABS[state.role]) state.role = 'disabled'
   if (!Array.isArray(state.communityMarks)) state.communityMarks = []
+  if (!Array.isArray(state.facilityReviews)) state.facilityReviews = []
   state.accessibleRouting = !!state.accessibleRouting
   const oldFacilities = Array.isArray(d.facilities) ? d.facilities : defaults.facilities
   const kept = []
   const migrated = []
+  const legacySeedStatus = {}
   for (const f of oldFacilities) {
     if (!f || typeof f !== 'object' || f.campusSource) continue
-    if (!seedFacilityIds.has(f.id)) {
-      const converted = fromLegacyReport(f)
-      if (converted) {
-        migrated.push(converted)
-        continue
-      }
+    if (seedFacilityIds.has(f.id)) {
+      // 内置点位并入统一设施表：迁移前保存在示意 facilities 里的状态（报障变更过）要带到统一记录
+      legacySeedStatus[f.id] = f.status
+      continue
+    }
+    const converted = fromLegacyReport(f)
+    if (converted) {
+      migrated.push(converted)
+      continue
     }
     kept.push(f)
   }
-  state.campusFacilities = normalizeCampusFacilities([...(d.campusFacilities || []), ...migrated])
+  const existing = normalizeCampusFacilities([...(d.campusFacilities || []), ...migrated])
+  const haveIds = new Set(existing.map((f) => f.id))
+  const statusMap = { ok: 'ok', fault: 'closed', occupied: 'unknown' }
+  const seedFill = seedCampusFacilities
+    .filter((s) => !haveIds.has(s.id))
+    .map((s) => ({
+      ...s,
+      point: [...s.point],
+      floors: [...s.floors],
+      status: legacySeedStatus[s.id] ? statusMap[legacySeedStatus[s.id]] || s.status : s.status,
+    }))
+  state.campusFacilities = normalizeCampusFacilities([...existing, ...seedFill])
   state.facilities = [...kept, ...projectCampusFacilities(state.campusFacilities)]
   return state
 }
@@ -229,6 +264,22 @@ export function addCommunityMark({ kind, score, note = '', photo = null, lat, ln
   }
   store.communityMarks.unshift(m)
   return m
+}
+
+let reviewSeq = Math.max(1000, ...store.facilityReviews.map((x) => parseInt(x.id.replace(/\D/g, ''), 10) || 0)) + 1
+
+// 残障人士/志愿者：对无障碍点位（store.facilities）的打分评价（1-5 分 + 评价 + 照片），所有角色可见
+export function addFacilityReview({ facilityId, score, comment = '', photo = null }) {
+  const r = {
+    id: 'RV' + reviewSeq++,
+    facilityId,
+    score,
+    comment: comment.trim(),
+    photo,
+    createdAt: Date.now(),
+  }
+  store.facilityReviews.unshift(r)
+  return r
 }
 
 export function facilityById(id) {
@@ -306,12 +357,16 @@ export function completeEscort(id) {
 }
 
 export function resetDemo() {
-  // 重置演示数据时保留本机录入的校内设施，并重建其报障投影。
-  const campusFacilities = store.campusFacilities.map((f) => ({ ...f }))
+  // 重置演示数据时保留本机录入的校内设施（含内置点位），并重建其报障投影。
+  const campusFacilities = store.campusFacilities.map((f) => ({
+    ...f,
+    point: [...f.point],
+    floors: [...f.floors],
+  }))
   const defaults = freshState()
   Object.assign(store, defaults, {
     campusFacilities,
-    facilities: [...defaults.facilities, ...projectCampusFacilities(campusFacilities)],
+    facilities: projectCampusFacilities(campusFacilities),
   })
 }
 

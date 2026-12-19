@@ -420,6 +420,75 @@ p {
   margin-bottom: 14px;
 }
 
+/* ---------- 无障碍点位评价弹窗（Leaflet popup） ---------- */
+.facility-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 210px;
+  font-size: 13px;
+}
+
+.facility-popup strong {
+  font-size: 13px;
+}
+
+.facility-popup-avg {
+  margin: 0;
+  color: var(--primary-dark);
+  font-weight: 700;
+}
+
+.facility-popup-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.facility-review {
+  border-top: 1px dashed var(--line);
+  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.facility-review-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.facility-review-score {
+  font-weight: 700;
+  color: var(--primary-dark);
+}
+
+.facility-review-time {
+  color: var(--muted);
+}
+
+.facility-review p {
+  margin: 0;
+}
+
+.facility-review img {
+  max-width: 160px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.facility-popup-edit {
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  background: #fffdfb;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+  color: var(--primary-dark);
+}
+
 @media (max-width: 760px) {
   .tabs {
     order: 3;

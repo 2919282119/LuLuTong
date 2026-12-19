@@ -4,6 +4,7 @@ import L from 'leaflet'
 import { store, saveCampusFacilities } from '../store.js'
 import { facilityTypes, facilityStatus, facilityLabel, parseFloors } from '../lib/campusFacilities.js'
 import { inCampus, inside, distance, distanceToRing, roadOffset } from '../lib/campusRoute.js'
+import { buildFacilityPopup } from '../lib/facilityPopup.js'
 import campus from '../data/gaoxin-campus.json'
 
 const props = defineProps({ map: { type: Object, required: true }, level: Number, building: String })
@@ -157,10 +158,16 @@ function render() {
     const tooltip = document.createElement('span')
     tooltip.textContent = label
     marker.bindTooltip(tooltip, { direction: 'top', offset: [0, -14] })
-    marker.on('click', () => {
-      open.value = true
-      nextTick(() => start(f))
-    })
+    // 选中点位先弹出设施信息与评价，可从弹窗进入查看/编辑
+    const reviews = store.facilityReviews.filter((r) => r.facilityId === f.id)
+    marker.bindPopup(
+      buildFacilityPopup(label, reviews, () => {
+        marker.closePopup()
+        open.value = true
+        nextTick(() => start(f))
+      }),
+      { minWidth: 180 }
+    )
   }
   const point = draft.value?.point
   if (point) L.circleMarker([point[1], point[0]], {
@@ -179,6 +186,7 @@ watch(open, value => {
 })
 watch([open, () => draft.value?.id, () => draft.value?.point, () => props.level, () => props.building], render)
 watch(() => store.campusFacilities, render, { deep: true })
+watch(() => store.facilityReviews, render, { deep: true })
 onMounted(() => {
   markers.addTo(map)
   map.on('click', place)
@@ -253,7 +261,7 @@ onBeforeUnmount(() => {
         <p>{{ facilityTypes[f.type] }} · {{ facilityStatus[f.status] }}</p>
         <p>{{ f.wing || '室外' }} · {{ f.floors.map(n => n + 'F').join('、') }}</p>
         <p v-if="f.note">{{ f.note }}</p>
-        <small>{{ f.source === 'admin' ? '管理员录入' : '用户标注' }}</small>
+        <small>{{ f.source === 'admin' ? '管理员录入' : f.source === 'seed' ? '内置点位' : '用户标注' }}</small>
         <div class="buttons">
           <button @click="emit('locate', f.point)">查看位置</button>
           <button @click="start(f)">编辑</button>

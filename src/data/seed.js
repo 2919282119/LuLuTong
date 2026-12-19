@@ -107,3 +107,35 @@ export const initialEscorts = [
     createdAt: now - 2 * 3600 * 1000,
   },
 ]
+
+// ---------- 16 个内置无障碍点位作为统一设施（store.campusFacilities）的初始数据 ----------
+// wing 为高新校区楼翼名（与 gaoxin-campus.json 的 building name 对应，用于投影回 buildingId 与残障导航）
+const CAMPUS_TYPE = { ramp: 'ramp', elevator: 'elevator', restroom: 'accessibleToilet', lowWindow: 'lowWindow' }
+const CAMPUS_STATUS = { ok: 'ok', fault: 'closed', occupied: 'unknown' }
+const FACILITY_WING = {
+  gt: '图书教育中心B区',
+  xz: '信智大楼B区',
+  b3: '3号学科楼',
+  b2: '2号学科楼A区',
+  sh: '师生活动中心',
+}
+
+export const seedCampusFacilities = facilities.map((f) => {
+  const b = buildings.find((x) => x.id === f.buildingId)
+  const floors =
+    f.type === 'elevator'
+      ? (b?.floors || []).map((s) => parseInt(s, 10)).filter(Number.isFinite)
+      : [parseInt(f.floor, 10) || 1]
+  return {
+    id: f.id,
+    name: f.name,
+    point: [f.lng, f.lat],
+    wing: FACILITY_WING[f.buildingId] || '',
+    type: CAMPUS_TYPE[f.type] || f.type,
+    floors,
+    status: CAMPUS_STATUS[f.status] || 'unknown',
+    note: f.note || '',
+    source: 'seed',
+    updatedAt: 0,
+  }
+})

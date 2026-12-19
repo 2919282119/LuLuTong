@@ -20,6 +20,8 @@
 - `volunteer` **志愿者**：报障工单（仅提交+查看，无推进按钮）、无障碍地图（标注体验标记）、志愿者陪行（接单大厅：我来接单 / 完成陪行，无发布表单）
 - `admin` **维修管理员**：报障工单（查看 + 更新处理状态：开始维修 / 完成维修，无提交表单）+ 无障碍地图（与用户共用 `CampusFacilities` 统一提交/维护面板，录入默认可用，保存到 `store.campusFacilities` 并同步报障/语音兼容记录，供残章导航使用）
 - **体验标记（独立于无障碍点位）**：残障人士/志愿者在 GaoxinMap 上「在地图上标记体验点」→ 点地图选点 → 选 友好/不友好 + 1-5 分 + 备注 + 照片（PhotoPicker：拍照/选图，≤480px JPEG）→ `store.communityMarks`（localStorage 持久化）。地图上显示圆角方块标记（友=青绿 #2f8f8a / 差=红 #b3452f），点击弹窗显示评分、备注、照片；所有角色可见；标点模式下屏蔽教室/楼宇点击
+- **设施评价**：残障人士/志愿者在 GaoxinMap 侧栏「设施评价」面板选择无障碍点位（store.facilities：统一设施投影）→ 1-5 分 + 评价文字 + 照片（PhotoPicker）→ `store.facilityReviews`（facilityId 关联）；选中点位后列表展示已有评价（评分/文字/照片/时间），所有角色（含管理员）可见，管理员只读。**地图上选中无障碍点位也能看评价**：所有点位均为 CampusFacilities 的 pin，点击弹出 `buildFacilityPopup`（lib/facilityPopup.js）：名称 + 平均分/条数 + 最新 5 条评价（分数/时间/文字/照片），弹窗带「查看 / 编辑设施」入口
+- **统一设施数据（v4）**：**16 个内置无障碍点位本身就是统一设施**（`seedCampusFacilities` 从 seed.facilities 转换：wing/type/floors/status，source: 'seed'），初始化进 `store.campusFacilities`，与用户/管理员录入共用同一面板（列表/编辑/删除/导航到此，标签「内置点位」）；`store.facilities` 是统一设施的兼容投影（含 16 点位的 SVG x/y，报障/语音枚举/示意路线用）；旧 localStorage 迁移时自动补入缺失的内置点位并保留报障改过的状态
 - 定义在 `store.js` 的 `ROLE_TABS` / `ROLE_LABEL`；`store.role` 随 store 持久化到 localStorage（旧值自动归一为 disabled）；切换角色时若当前 Tab 不允许则跳到第一个允许 Tab
 
 ## 技术方案（已确认）
@@ -56,12 +58,12 @@ vite.config.js         # /api/asr、/api/decision → 127.0.0.1:8765；/api/llm 
 src/
   main.js / App.vue / style.css
   store.js             # 响应式 store + localStorage + 全部业务动作
-  data/seed.js         # 高新区 5 栋楼（图书教育中心/信智大楼/3号学科楼/2号学科楼/师生活动中心，含 floors 楼层表）、16 个带楼层的模拟无障碍点位（x/y 供路线页 SVG，lat/lng 供 GaoxinMap）、6 条连通步道、地标（南北东西门）、种子工单/陪行；localStorage key v3
+  data/seed.js         # 高新区 5 栋楼（图书教育中心/信智大楼/3号学科楼/2号学科楼/师生活动中心，含 floors 楼层表）、16 个内置无障碍点位（x/y 供路线页 SVG，lat/lng 供 GaoxinMap；seedCampusFacilities 转为统一设施格式）、6 条连通步道、地标（南北东西门）、种子工单/陪行；localStorage key v3
   lib/agent.js         # decision model 结果映射 + 规则解析兜底 + 枚举校验
   lib/llm.js           # DeepSeek 通用调用助手（生成类任务：路线讲解/语音导航等）
   lib/speech.js        # 录音 → 16k WAV → /api/asr
   lib/route.js         # Dijkstra 避障路线
-  components/          # AgentPanel / CampusMap / TicketPanel / RoutePanel / EscortPanel / GaoxinMap(体验标记) / CampusNavigation / CampusFacilities(统一设施面板) / PhotoPicker(拍照/选图复用)
+  components/          # AgentPanel / CampusMap / TicketPanel / RoutePanel / EscortPanel / GaoxinMap(体验标记+评价入口) / CampusNavigation / CampusFacilities(统一设施面板) / FacilityReviewPanel(设施评价) / PhotoPicker(拍照/选图复用)
 ```
 
 ## 运行与验证
