@@ -7,6 +7,8 @@ assert.deepEqual(parseFloors('4，1,2、4', 'elevator'), [1, 2, 4])
 assert.equal(parseFloors('1', 'elevator'), null)
 assert.equal(parseFloors('1,2', 'toilet'), null)
 assert.equal(parseFloors('', 'gate'), null)
+assert.deepEqual(parseFloors('1', 'entrance'), [1])
+assert.equal(parseFloors('1,2', 'entrance'), null)
 
 const read = name => JSON.parse(readFileSync(new URL('../src/data/' + name, import.meta.url)))
 const road = (coordinates, highway = 'footway') => ({
@@ -104,4 +106,47 @@ for (const change of [{ status: 'unknown' }, { status: 'closed' }, { type: 'toil
 }
 assert.deepEqual(plan(a, b, { ...via, accessible: false }).path, [a, b])
 assert.equal(plan(a, b, { ...via, facilities: [toilet, { ...toilet, name: '近处', point: near }] }).stop.facility.name, '近处')
-console.log('无障碍选路测试通过，覆盖道路封闭、出入口、电梯停层和途经无障碍厕所')
+
+// 管理员标记的出入口：普通导航比较可用出入口的整段路线，残章导航只使用确认可无障碍通行的出入口。
+const northEntry = { id: 'north', type: 'entrance', name: '北侧出入口', wing: '甲楼', point: b, floors: [1], status: 'ok', accessible: true }
+const southEntry = { ...northEntry, id: 'south', name: '南侧出入口', point: a }
+const eastEntry = { ...northEntry, id: 'east', name: '东侧普通出入口', wing: '乙楼', point: c, accessible: false }
+const interior = [117.121, 31.8208]
+const entries = { origin: { wing: '甲楼' }, destination: { wing: '乙楼' }, facilities: [southEntry, northEntry, eastEntry] }
+const ordinaryEntry = plan(interior, c, entries)
+assert.deepEqual(ordinaryEntry.startPoint, b)
+assert.deepEqual(ordinaryEntry.endPoint, c)
+assert.deepEqual(ordinaryEntry.path, [b, c])
+assert.deepEqual(ordinaryEntry.notes, ['起点出入口 · 北侧出入口', '终点出入口 · 东侧普通出入口'])
+assert.ok(plan(interior, c, { ...entries, facilities: [southEntry, eastEntry] }).notes[0].includes('南侧出入口'))
+const closedNorth = { ...northEntry, status: 'closed' }
+const avoidClosed = plan(interior, c, { ...entries, facilities: [closedNorth, southEntry, eastEntry] })
+assert.deepEqual(avoidClosed.startPoint, a)
+assert.ok(!avoidClosed.notes.join().includes('北侧出入口'))
+assert.ok(avoidClosed.notes.join().includes('南侧出入口'))
+for (const status of ['closed', 'unknown']) {
+  const result = plan(interior, c, { ...entries, facilities: [{ ...northEntry, status }, { ...southEntry, status }, eastEntry] })
+  assert.match(result.error, /起点楼宇「甲楼」已标记的出入口均不可用/)
+}
+// 从列表明确选择某个出入口时尊重该选择，不被同楼的其他可用出入口替换。
+const sameBuilding = { origin: { wing: '甲楼' }, destination: { wing: '甲楼' }, facilities: [northEntry, southEntry] }
+assert.deepEqual(plan(interior, a, sameBuilding).endPoint, b)
+const chosenSouth = plan(interior, a, { ...sameBuilding, destination: { wing: '甲楼', facilityId: 'south' } })
+assert.deepEqual(chosenSouth.endPoint, a)
+assert.equal(chosenSouth.notes.at(-1), '终点出入口 · 南侧出入口')
+assert.match(plan(interior, c, { ...entries, destination: { wing: '乙楼', facilityId: 'east' }, facilities: [southEntry, { ...eastEntry, status: 'closed' }] }).error, /所选出入口「东侧普通出入口」当前不可用/)
+// 没有出入口标记时保留原有的最近道路接入，不因普通导航改动而改变既有路线。
+assert.deepEqual(plan(a, c).path, [a, b, c])
+
+const accessibleEntry = { ...northEntry, name: '南侧无障碍出入口', wing, point: c }
+const residualEntry = plan(a, b, { accessible: true, destination: { wing, level: 1 }, facilities: [accessibleEntry] })
+assert.deepEqual(residualEntry.endPoint, c)
+assert.ok(residualEntry.notes.some(note => note.includes('南侧无障碍出入口')))
+assert.deepEqual(plan(b, a, { accessible: true, origin: { wing, level: 1 }, facilities: [accessibleEntry] }).startPoint, c)
+const limitedEntry = { ...accessibleEntry, name: '带台阶的出入口', accessible: false }
+const residualLimited = plan(a, b, { accessible: true, destination: { wing, level: 1 }, facilities: [limitedEntry] })
+assert.deepEqual(residualLimited.endPoint, b)
+assert.match(residualLimited.notes.join(), /没有已知可用的无障碍大门/)
+assert.match(plan(a, b, { origin: { wing }, facilities: [limitedEntry] }).notes.join(), /带台阶的出入口/)
+assert.match(plan(a, b, { accessible: true, destination: { wing, level: 1 }, facilities: [{ ...accessibleEntry, status: 'closed' }] }).error, /无障碍大门均不可用/)
+console.log('无障碍选路测试通过，覆盖道路封闭、管理员标记出入口、普通/残章导航、电梯停层和途经无障碍厕所')

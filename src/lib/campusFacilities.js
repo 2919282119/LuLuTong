@@ -3,6 +3,7 @@ export const facilityTypes = {
   accessibleToilet: '无障碍厕所',
   elevator: '无障碍电梯',
   gate: '无障碍大门',
+  entrance: '出入口',
   ramp: '无障碍坡道',
   lowWindow: '低位服务窗口',
 }
@@ -16,7 +17,8 @@ export function parseFloors(value, type) {
 }
 
 export function facilityLabel(f) {
-  return [f.name, facilityTypes[f.type], f.wing, f.floors.map(n => n + 'F').join('、'), facilityStatus[f.status]]
+  const accessMode = f.type === 'entrance' ? (f.accessible ? '可无障碍通行' : '仅普通通行') : null
+  return [f.name, facilityTypes[f.type], f.wing, f.floors.map(n => n + 'F').join('、'), accessMode, facilityStatus[f.status]]
     .filter(Boolean).join(' · ')
 }
 

@@ -236,7 +236,7 @@ onBeforeUnmount(() => {
       <button :aria-pressed="store.accessibleRouting" @click="store.accessibleRouting = true">残章导航</button>
     </div>
     <div v-if="store.accessibleRouting" class="preferences">
-      <p>优先使用可用的无障碍大门和电梯，避开已停用的道路大门。</p>
+      <p>只使用可用的无障碍出入口或大门、电梯，避开已停用的道路大门。</p>
       <label><input type="checkbox" v-model="viaToilet" />途经无障碍厕所</label>
     </div>
     <div class="places">
@@ -246,7 +246,12 @@ onBeforeUnmount(() => {
           <select :aria-label="role + '地点'" value="" @change="chooseLandmark(i, $event.target)">
             <option disabled value="">{{ points[i]?.name || '选择地点' }}</option>
             <optgroup v-if="store.campusFacilities.length" label="校内设施">
-              <option v-for="f in store.campusFacilities" :key="f.id" :value="f.id" :disabled="f.status !== 'ok'">
+              <option
+                v-for="f in store.campusFacilities"
+                :key="f.id"
+                :value="f.id"
+                :disabled="f.status !== 'ok' || (store.accessibleRouting && f.type === 'entrance' && !f.accessible)"
+              >
                 {{ facilityLabel(f) }}
               </option>
             </optgroup>
@@ -288,7 +293,7 @@ onBeforeUnmount(() => {
         <p v-else class="instructions">两点接入同一道路位置，无需沿路行进。</p>
       </template>
     </div>
-    <p class="note">按已收录的室外道路规划。楼内、出入口及沿途无障碍条件尚未核实，请以现场为准。</p>
+    <p class="note">按已收录的室外道路规划。普通导航会接入已标记的可用出入口，残章导航只使用确认可无障碍通行的出入口或大门；楼内通行条件请以现场为准。</p>
   </aside>
 </template>
 

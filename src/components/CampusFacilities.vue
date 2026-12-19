@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import { store, saveCampusFacilities } from '../store.js'
 import { facilityTypes, facilityStatus, facilityLabel, parseFloors } from '../lib/campusFacilities.js'
@@ -16,10 +16,14 @@ const panel = ref(null)
 const draft = ref(null)
 const message = ref('')
 const error = ref('')
-const symbols = { toilet: 'WC', accessibleToilet: '♿', elevator: '↕', gate: '门', ramp: '坡', lowWindow: '窗' }
+const symbols = { toilet: 'WC', accessibleToilet: '♿', elevator: '↕', gate: '门', entrance: '入', ramp: '坡', lowWindow: '窗' }
 const wings = campus.features.filter(f => f.properties.kind === 'building' && f.properties.name)
   .map(f => ({ name: f.properties.name, group: f.properties.group, ring: f.geometry.coordinates[0] }))
   .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+const isAdmin = computed(() => store.role === 'admin')
+const typeOptions = computed(() => Object.fromEntries(
+  Object.entries(facilityTypes).filter(([type]) => isAdmin.value || type !== 'entrance')
+))
 
 function wingCenter(wing) {
   const center = L.latLngBounds(wing.ring.map(([x, y]) => [y, x])).getCenter()
@@ -29,11 +33,11 @@ function wingCenter(wing) {
 function blank() {
   const fromMap = wings.filter(w => w.group === props.building)
   const wing = fromMap.length === 1 ? fromMap[0] : null
-  const isAdmin = store.role === 'admin'
+  const admin = isAdmin.value
   return {
-    type: 'accessibleToilet', status: isAdmin ? 'ok' : 'unknown', name: '',
+    type: 'accessibleToilet', status: admin ? 'ok' : 'unknown', name: '',
     point: wing ? wingCenter(wing) : null, levels: String(props.level || 1),
-    wing: wing?.name || '', note: '', source: isAdmin ? 'admin' : 'user',
+    wing: wing?.name || '', note: '', source: admin ? 'admin' : 'user', accessible: null,
   }
 }
 
@@ -55,6 +59,12 @@ function chooseWing() {
   }
   error.value = ''
   emit('locate', draft.value.point)
+}
+
+function typeChanged() {
+  if (draft.value.type !== 'entrance') return
+  draft.value.levels = '1'
+  draft.value.accessible = null
 }
 
 function place({ latlng: { lng, lat } }) {
@@ -103,11 +113,14 @@ function persist(list, text) {
 }
 
 function submit() {
-  const { id, name, type, point, wing, levels, status, note } = draft.value
+  const { id, name, type, point, wing, levels, status, note, accessible } = draft.value
   const floors = parseFloors(levels, type)
   if (!name.trim()) error.value = '请填写设施名称。'
   else if (!point || !inCampus(point)) error.value = '请点击地图标注位置，或选择所在楼宇。'
   else if (!floors) error.value = type === 'elevator' ? '请填写至少两个停靠楼层，用逗号分隔。' : '请填写一个有效楼层。'
+  else if (type === 'entrance' && floors[0] !== 1) error.value = '地面出入口请填写 1 楼。'
+  else if (type === 'entrance' && !wing) error.value = '请为出入口选择所在楼宇。'
+  else if (type === 'entrance' && typeof accessible !== 'boolean') error.value = '请选择该出入口是否可无障碍通行。'
   else if (!wing && (type === 'elevator' || floors[0] !== 1)) error.value = '请为电梯或非一层设施选择所在楼宇。'
   else if (!wing && type === 'gate' && roadOffset(campus.features, point) > 8) error.value = '道路大门请标在距校内道路 8 米以内。楼门请选择所在楼宇。'
   else if (store.campusFacilities.some(f => f.id !== id && f.type === type && f.wing === wing &&
@@ -117,6 +130,7 @@ function submit() {
     const item = {
       id: id || 'gx-' + Date.now(), name: name.trim(), point, wing, type, floors, status,
       note: note.trim(), source: draft.value.source || (store.role === 'admin' ? 'admin' : 'user'),
+      ...(type === 'entrance' ? { accessible } : {}),
       updatedAt: Date.now(),
     }
     persist([item, ...store.campusFacilities.filter(f => f.id !== id)], '已保存「' + item.name + '」')
@@ -158,13 +172,16 @@ function render() {
     const tooltip = document.createElement('span')
     tooltip.textContent = label
     marker.bindTooltip(tooltip, { direction: 'top', offset: [0, -14] })
-    // 选中点位先弹出设施信息与评价，可从弹窗进入查看/编辑
+    // 选中点位先弹出设施信息与评价，可从弹窗进入查看/编辑（出入口仅管理员可编辑）
     const reviews = store.facilityReviews.filter((r) => r.facilityId === f.id)
     marker.bindPopup(
       buildFacilityPopup(label, reviews, () => {
         marker.closePopup()
         open.value = true
-        nextTick(() => start(f))
+        nextTick(() => {
+          if (f.type === 'entrance' && !isAdmin.value) draft.value = null
+          else start(f)
+        })
       }),
       { minWidth: 180 }
     )
@@ -210,14 +227,14 @@ onBeforeUnmount(() => {
       <button class="link" @click="open = false">返回地图</button>
     </header>
     <p class="hint">{{ store.role === 'admin'
-      ? '维修管理员与用户共用这份设施数据，保存在本机浏览器并用于残章导航。'
+      ? '维修管理员可维护校内设施，并标记出入口及其是否可无障碍通行；数据保存在本机浏览器并用于导航。'
       : '用户标注仅保存在本机浏览器，未经校方核实。' }}</p>
     <p v-if="message" role="status" class="notice">{{ message }}</p>
     <form v-if="draft" @submit.prevent="submit">
       <div class="fields">
         <label>设施类型
-          <select v-model="draft.type">
-            <option v-for="(label, type) in facilityTypes" :key="type" :value="type">{{ label }}</option>
+          <select v-model="draft.type" @change="typeChanged">
+            <option v-for="(label, type) in typeOptions" :key="type" :value="type">{{ label }}</option>
           </select>
         </label>
         <label>使用状态
@@ -226,6 +243,13 @@ onBeforeUnmount(() => {
           </select>
         </label>
       </div>
+      <label v-if="draft.type === 'entrance'">无障碍通行
+        <select v-model="draft.accessible">
+          <option :value="null" disabled>请选择该出入口是否可无障碍通行</option>
+          <option :value="true">可无障碍通行（轮椅可进入）</option>
+          <option :value="false">仅普通通行（可能有台阶）</option>
+        </select>
+      </label>
       <label>设施名称
         <input v-model="draft.name" required maxlength="40" placeholder="如 图书教育中心 B 区东门" />
       </label>
@@ -240,7 +264,7 @@ onBeforeUnmount(() => {
         <p>点击地图标注实际位置，或在地图上按回车选取中心。</p>
         <button type="button" @click="focusMap">地图选点</button>
       </div>
-      <label>{{ draft.type === 'elevator' ? '停靠楼层（逗号分隔）' : '所在楼层（室外填 1）' }}
+      <label>{{ draft.type === 'elevator' ? '停靠楼层（逗号分隔）' : draft.type === 'entrance' ? '所在楼层（地面出入口填 1）' : '所在楼层（室外填 1）' }}
         <input v-model="draft.levels" required maxlength="100" :placeholder="draft.type === 'elevator' ? '如 1,2,4' : '如 1'" />
       </label>
       <label>位置说明（选填）
@@ -258,14 +282,17 @@ onBeforeUnmount(() => {
       <p v-if="!store.campusFacilities.length" class="hint">暂无标注。添加设施后可在地图上查看并用于导航。</p>
       <article v-for="f in store.campusFacilities" :key="f.id">
         <strong>{{ f.name }}</strong>
-        <p>{{ facilityTypes[f.type] }} · {{ facilityStatus[f.status] }}</p>
+        <p>{{ facilityTypes[f.type] }} · {{ facilityStatus[f.status] }}<template v-if="f.type === 'entrance'"> · {{ f.accessible ? '可无障碍通行' : '仅普通通行' }}</template></p>
         <p>{{ f.wing || '室外' }} · {{ f.floors.map(n => n + 'F').join('、') }}</p>
         <p v-if="f.note">{{ f.note }}</p>
         <small>{{ f.source === 'admin' ? '管理员录入' : f.source === 'seed' ? '内置点位' : '用户标注' }}</small>
         <div class="buttons">
           <button @click="emit('locate', f.point)">查看位置</button>
-          <button @click="start(f)">编辑</button>
-          <button v-if="f.status === 'ok'" @click="emit('navigate', f)">导航到此</button>
+          <button v-if="isAdmin || f.type !== 'entrance'" @click="start(f)">编辑</button>
+          <button
+            v-if="f.status === 'ok' && (!store.accessibleRouting || f.type !== 'entrance' || f.accessible)"
+            @click="emit('navigate', f)"
+          >导航到此</button>
         </div>
       </article>
     </template>

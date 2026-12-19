@@ -170,6 +170,30 @@ export function createCampusRouter(features) {
   const { graph, edges } = buildNetwork(features, buildings)
   const describe = f => f.note ? f.name + '（' + f.note + '）' : f.name
   const parts = features.filter(f => f.properties.kind === 'building' && f.properties.name)
+  const onGround = f => Array.isArray(f.floors) && f.floors.includes(1)
+  const generalDoor = f => f.type === 'gate' || f.type === 'entrance'
+  const accessibleDoor = f => f.type === 'gate' || (f.type === 'entrance' && f.accessible === true)
+
+  // 普通导航使用任意可用出入口（包括无障碍大门）；没有标记时保持原来的最近道路接入方式。
+  function normalAccess(point, place, facilities, role) {
+    const wing = place?.wing || parts.find(f => inside(point, f.geometry.coordinates[0]))?.properties.name
+    if (!wing) return { doors: [{ point }] }
+    const marked = facilities.filter(f => f.wing === wing && generalDoor(f) && onGround(f))
+    const explicit = marked.find(f => f.id === place?.facilityId)
+    if (explicit) {
+      return explicit.status === 'ok'
+        ? { doors: [{ point: explicit.point, door: explicit }] }
+        : { error: `${role}所选出入口「${explicit.name}」当前不可用，请重新选择。` }
+    }
+    const usable = marked.filter(f => f.status === 'ok')
+    if (!usable.length) {
+      return marked.length
+        ? { error: `${role}楼宇「${wing}」已标记的出入口均不可用，请检查出入口状态或重新选点。` }
+        : { doors: [{ point }] }
+    }
+    return { doors: usable.map(f => ({ point: f.point, door: f })) }
+  }
+
   function access(point, place, facilities, role) {
     const wing = place?.wing || parts.find(f => inside(point, f.geometry.coordinates[0]))?.properties.name
     const level = place?.level || 1
@@ -183,12 +207,12 @@ export function createCampusRouter(features) {
       lift = nearest(usable('elevator').filter(f => f.floors.includes(1) && f.floors.includes(level)), point)
       if (!lift) notes.push(`${role}缺少已知可用的 1F 至 ${level}F 电梯，跨层通行待确认。`)
     }
-    // 楼内不画虚构通道。选取靠近目标或目标电梯的可用大门，室外路网接到门旁。
-    const gate = nearest(usable('gate').filter(f => f.floors.includes(1)), lift?.point || point)
+    // 楼内不画虚构通道。只选确认可无障碍通行的出入口/大门，且优先靠近目标或目标电梯。
+    const doors = here.filter(f => accessibleDoor(f) && onGround(f))
+    const gate = nearest(doors.filter(f => f.status === 'ok'), lift?.point || point)
     if (gate) notes.push(`${role}入口 · ${describe(gate)}`)
     else notes.push(`${role}没有已知可用的无障碍大门，仅定位到楼外道路。`)
     if (lift) notes.push(`${role}电梯 · ${describe(lift)}（1F ↔ ${level}F）`)
-    const doors = here.filter(f => f.type === 'gate' && f.floors.includes(1))
     const closed = doors.length && doors.every(f => f.status === 'closed')
     return { point: gate?.point || point, notes, gate, lift, closed }
   }
@@ -219,9 +243,36 @@ export function createCampusRouter(features) {
       if (blocked.length) notes.push(`已排除 ${blocked.length} 处标记为不可用的道路大门。`)
       if (!notes.length) notes.push('暂无适用于这段行程的出入口信息，按现有室外路网规划。')
     }
-    const start = snap(startPoint, edges, barriers)
-    const end = snap(endPoint, edges, barriers)
-    let path = shortestPath(graph, start, end, blocked)
+    let start, end, path
+    if (accessible) {
+      start = snap(startPoint, edges, barriers)
+      end = snap(endPoint, edges, barriers)
+      path = shortestPath(graph, start, end, blocked)
+    } else {
+      const a = normalAccess(from, origin, facilities, '起点')
+      const b = normalAccess(to, destination, facilities, '终点')
+      if (a.error || b.error) return { error: a.error || b.error }
+      let best = null
+      for (const fromDoor of a.doors) {
+        const startCandidate = snap(fromDoor.point, edges, barriers)
+        for (const toDoor of b.doors) {
+          const endCandidate = snap(toDoor.point, edges, barriers)
+          const candidate = shortestPath(graph, startCandidate, endCandidate, blocked)
+          if (!candidate) continue
+          const length = candidate.reduce((sum, p, i) => i ? sum + distance(candidate[i - 1], p) : 0, 0)
+          const cost = length + startCandidate.offset + endCandidate.offset
+          if (!best || cost < best.cost) best = { cost, path: candidate, start: startCandidate, end: endCandidate, fromDoor, toDoor }
+        }
+      }
+      if (!best) return { error: '未找到可通行的连通道路，请检查出入口状态或调整选点。' }
+      path = best.path
+      start = best.start
+      end = best.end
+      startPoint = best.fromDoor.point
+      endPoint = best.toDoor.point
+      if (best.fromDoor.door) notes.push(`起点出入口 · ${describe(best.fromDoor.door)}`)
+      if (best.toDoor.door) notes.push(`终点出入口 · ${describe(best.toDoor.door)}`)
+    }
     if (!path) return { error: '未找到可通行的连通道路，请检查大门状态或调整选点。' }
 
     let stop
