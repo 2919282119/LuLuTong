@@ -65,7 +65,8 @@ function normalizeCampusFacilities(list) {
       floors: Array.isArray(f.floors) ? [...f.floors] : [],
       status: ['ok', 'closed', 'unknown'].includes(f.status) ? f.status : 'unknown',
       note: f.note || '',
-      source: f.source === 'admin' ? 'admin' : 'user',
+      source: f.type === 'entrance' || f.source === 'admin' ? 'admin' : 'user',
+      ...(f.type === 'entrance' ? { accessible: f.accessible === true } : {}),
       updatedAt: f.updatedAt || Date.now(),
     })
   }
