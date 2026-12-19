@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
+import CampusNavigation from './CampusNavigation.vue'
 import 'leaflet/dist/leaflet.css'
 import { createClassroomLayer, roomsForFloor } from '../lib/classroomLayer.js'
 import { buildings, facilityTypes } from '../data/seed.js'
@@ -14,6 +15,11 @@ import {
   floorSrc,
   planSrc,
 } from '../data/classrooms.js'
+
+const props = defineProps({ routing: Boolean })
+const emit = defineEmits(['navigate'])
+const ready = ref(false)
+const destination = ref(null)
 
 const CAMPUS_BOUNDS = [
   [31.8168, 117.118],
@@ -62,6 +68,7 @@ let allLabelLayer = null
 let keyLabelLayer = null
 let labelMode = null
 let highlighted = []
+let selectedPart = null
 const layersByGroup = {}
 const metaByGroup = {}
 
@@ -245,7 +252,7 @@ function fitView(bounds, maxZoom, padding = 24) {
   const wide = window.innerWidth > 900
   map.stop()
   map.fitBounds(bounds, {
-    paddingTopLeft: [padding, 75],
+    paddingTopLeft: [padding, props.routing ? 105 : 75],
     paddingBottomRight: [padding + (wide ? 330 : 0), wide ? 65 : 24],
     maxZoom,
     animate: false,
@@ -260,8 +267,33 @@ function fitView(bounds, maxZoom, padding = 24) {
   }
 }
 
-function selectGroup(name) {
+function startNavigation() {
+  destination.value = null
+  if (selected.value) {
+    const room = floorRooms.value.find(f => f.id === activeRoom.value)
+    // 多栋楼共用一个分组标签，导航应落在实际选中的楼栋内。
+    const wing = floorRooms.value[0]?.properties.wing
+    const part = selectedPart || highlighted.find(l => l.feature.properties.name === wing) || highlighted[0]
+    const center = room ? L.geoJSON(room).getBounds().getCenter() : part.getCenter()
+    const name = roomName.value || part.feature.properties.name || selected.value.name
+    destination.value = { name, point: [center.lng, center.lat] }
+  }
+  emit('navigate', 'route')
+}
+
+watch(() => props.routing, routing => {
+  if (!routing) destination.value = null
+  resetView()
+})
+
+function fitRoute(bounds) {
+  if (bounds) fitView(bounds, 21, window.innerWidth > 900 ? 50 : 28)
+  else resetView()
+}
+
+function selectGroup(name, part = null) {
   if (!name) return
+  selectedPart = part
   if (selectedGroup.value !== name) activeFloor.value = 0
   selectedGroup.value = name
   highlighted.forEach(layer => buildingLayer.resetStyle(layer))
@@ -278,6 +310,7 @@ function selectGroup(name) {
 }
 
 function selectFloor(index) {
+  if (index !== activeFloor.value) selectedPart = null
   activeFloor.value = index
   activeRoom.value = null
   clearFacilityPending()
@@ -311,12 +344,14 @@ function selectRoom(id) {
 function resetView() {
   if (!map) return
   selectedGroup.value = null
+  selectedPart = null
   activeFloor.value = 0
   activeRoom.value = null
   highlighted.forEach(layer => buildingLayer.resetStyle(layer))
   highlighted = []
   classroomLayer.show([])
-  fitView(CAMPUS_BOUNDS, 17)
+  if (props.routing) fitView([[31.8178, 117.1192], [31.8231, 117.1285]], 17)
+  else fitView(CAMPUS_BOUNDS, 17)
   updateLabels()
   renderFacilityMarkers()
 }
@@ -360,10 +395,10 @@ function onEachBuilding(feature, layer) {
   })
   layer.on('click', () => {
     if (marking.value) return
-    selectGroup(p.group)
+    if (!props.routing) selectGroup(p.group, layer)
   })
   layer.on('tooltipopen', () => {
-    if (selectedGroup.value === p.group && activeFloorData.value) layer.closeTooltip()
+    if (props.routing || (selectedGroup.value === p.group && activeFloorData.value)) layer.closeTooltip()
   })
   layer.on('mouseover', () => {
     if (selectedGroup.value !== p.group) {
@@ -394,7 +429,7 @@ function makeLabelMarker(feature) {
   if (p.classroom) {
     marker.on('click', () => {
       if (marking.value) return
-      selectGroup(p.name)
+      if (!props.routing) selectGroup(p.name)
     })
   }
   return marker
@@ -424,7 +459,9 @@ function updateLabels() {
   setLabelMode(zoom >= 17 ? 'all' : 'key')
   const labels = labelMode === 'all' ? allLabelLayer : keyLabelLayer
   labels.eachLayer(marker => {
-    const hide = zoom >= 18 && activeFloorData.value && marker.options.title === selectedGroup.value
+    const hide = props.routing
+      ? zoom < 16 && ['师生活动中心', '学生食堂', '3号学科楼'].includes(marker.options.title)
+      : zoom >= 18 && activeFloorData.value && marker.options.title === selectedGroup.value
     marker.getElement().style.visibility = hide ? 'hidden' : ''
   })
 }
@@ -447,7 +484,9 @@ onMounted(() => {
       '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 贡献者',
   }).addTo(map)
 
-  L.control.zoom({ position: 'topleft' }).addTo(map)
+  L.control.zoom({ position: 'topleft', zoomInTitle: '放大', zoomOutTitle: '缩小' }).addTo(map)
+  map.createPane('routeLines').style.zIndex = '610'
+  map.createPane('routePins').style.zIndex = '620'
 
   const contextFeatures = campusGeo.features.filter((f) =>
     ['water', 'pitch', 'grass'].includes(f.properties.kind)
@@ -478,8 +517,10 @@ onMounted(() => {
 
   window.addEventListener('keydown', onKeydown)
   nextTick(() => {
-    map?.invalidateSize()
+    if (!map) return
+    map.invalidateSize()
     resetView()
+    ready.value = true
   })
 })
 
@@ -494,10 +535,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="gaoxin-map-wrap">
+  <div class="gaoxin-map-wrap" :class="{ routing }">
     <div ref="mapEl" class="gaoxin-map" aria-label="中国科学技术大学高新校区地图"></div>
 
-    <aside class="map-side" aria-label="教室地图">
+    <CampusNavigation
+      v-if="routing && ready"
+      class="map-side"
+      :map="map"
+      :destination="destination"
+      @fit="fitRoute"
+      @back="emit('navigate', 'map')"
+    />
+    <aside v-if="!routing" class="map-side" aria-label="教室地图">
       <div class="side-head">
         <div>
           <h3>高新校区</h3>
@@ -506,6 +555,12 @@ onBeforeUnmount(() => {
         <button class="btn btn-ghost btn-sm" @click="resetView">复位</button>
       </div>
 
+      <button class="nav-btn" @click="startNavigation">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M3 10 21 3l-7 18-3-8z" stroke-linejoin="round" />
+        </svg>
+        {{ selected ? '导航到' + (roomName || selected.name) : '校内导航' }}
+      </button>
       <div class="quick-list">
         <button
           v-for="b in classroomBuildings"
@@ -614,7 +669,11 @@ onBeforeUnmount(() => {
       </p>
     </aside>
 
-    <div v-if="activeFloorData" class="map-legend indoor-legend" aria-label="楼层图例">
+    <div v-if="routing" class="map-legend" aria-label="路线图例">
+      <span><i class="line route"></i>沿路路线</span>
+      <span><i class="line offset"></i>距道路的直线距离</span>
+    </div>
+    <div v-else-if="activeFloorData" class="map-legend indoor-legend" aria-label="楼层图例">
       <strong>{{ selected.name }} · {{ activeFloorData.label }}</strong>
       <span><i class="dot classroom"></i>教室</span>
       <span v-if="floorRooms.length > classrooms.length"><i class="dot staffroom"></i>教师休息室</span>
@@ -679,6 +738,7 @@ onBeforeUnmount(() => {
 }
 
 .gaoxin-map {
+  background: #f7f5eb;
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -816,6 +876,66 @@ onBeforeUnmount(() => {
   margin-top: 2px;
 }
 
+.nav-btn {
+  margin-top: 12px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 10px;
+  padding: 10px;
+  background: #1753a6;
+  color: white;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nav-btn:hover { background: #143f80; }
+.line.route { border-top: 4px solid #1959be; }
+.line.offset { border-top: 3px dashed #51483d; }
+.routing :deep(.bldg-label-host),
+.routing :deep(.bldg-label.has-class) { pointer-events: none; }
+.routing :deep(.bldg-label) {
+  transform: translate(-50%, -50%);
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.82);
+}
+.routing :deep(.bldg-label em) { display: none; }
+.routing :deep([title="学生食堂"] .bldg-label) { transform: translate(-65%, -155%); }
+.routing :deep([title="学生公寓"] .bldg-label) { transform: translate(-100%, -50%); }
+.routing :deep(.leaflet-routeLines-pane) { pointer-events: none; }
+:deep(.route-pin b) {
+  display: grid;
+  place-items: center;
+  color: white;
+  font-size: 15px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #126452;
+  border: 2px solid white;
+  box-shadow: 0 2px 5px #0004;
+}
+:deep(.route-pin.finish b) { background: #a54124; }
+:deep(.route-pin::after) {
+  content: '';
+  position: absolute;
+  left: 10px;
+  bottom: 0;
+  border: 6px solid transparent;
+  border-bottom: 0;
+  border-top: 9px solid #126452;
+}
+:deep(.route-pin.finish::after) { border-top-color: #a54124; }
+:deep(.route-arrow i) {
+  display: block;
+  width: 10px;
+  height: 10px;
+  background: white;
+  clip-path: polygon(0 0, 100% 50%, 0 100%, 30% 50%);
+}
 .quick-list {
   display: flex;
   flex-wrap: wrap;

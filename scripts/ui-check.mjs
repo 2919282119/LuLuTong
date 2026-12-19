@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core'
 import fs from 'node:fs'
+import assert from 'node:assert/strict'
 
 const SHOTS = '.verify'
 fs.mkdirSync(SHOTS, { recursive: true })
@@ -42,6 +43,17 @@ await page.waitForSelector('button:has-text("发布陪行求助")', { timeout: 1
 await page.click('button:has-text("发布陪行求助")')
 await page.waitForSelector('text=已发布 PE')
 await shot('agent-escort-created')
+
+// 助手预填的示意校区路线与高新校区导航分开，使用与默认值（师生活动中心→信智大楼）相反的方向验证预填。
+await page.fill('.hero input.input', '从信智大楼到师生活动中心怎么走')
+await page.click('button:has-text("发送")')
+await page.getByRole('button', { name: '查看路线页' }).click()
+const prefilled = page.locator('.route-demo .controls select')
+await prefilled.first().waitFor({ state: 'visible' })
+assert.equal(await prefilled.first().inputValue(), 'xz')
+assert.equal(await prefilled.last().inputValue(), 'sh')
+await page.getByRole('button', { name: '切换到高新校区导航' }).click()
+await page.waitForSelector('.route-hint')
 
 // 4. 地图：GeoJSON 教室、楼层切换与复位
 await page.click('.tab:has-text("无障碍地图")')
@@ -94,7 +106,7 @@ await page.click('button:has-text("开始维修") >> nth=0')
 await page.waitForTimeout(200)
 await shot('tickets-admin')
 
-// 6. 路线：切回残障人士，新点位出现在报障下拉与地图；默认 师生活动中心→信智大楼 应绕行
+// 6. 切回残障人士：新点位出现在报障下拉与地图
 await page.click('.role-switch button:has-text("残障人士")')
 await page.waitForTimeout(200)
 const facilityOpts = await page.locator('.form-card select').first().locator('option').allTextContents()
@@ -108,8 +120,33 @@ const disabledMarkers = await page.locator('.facility-marker').count()
 console.log('  残障人士地图可见点位标记:', disabledMarkers)
 if (disabledMarkers < 1) throw new Error('残障人士在地图上未看到录入的点位')
 await shot('disabled-map-markers')
+
+// 6b. 高新校区导航：手动选点、交换、清空、地点列表和楼宇入口
 await page.click('.tab:has-text("路线建议")')
-await page.waitForTimeout(400)
+await page.waitForSelector('.route-hint')
+const map = page.locator('.gaoxin-map')
+await map.click({ position: { x: 225, y: 300 } })
+await map.click({ position: { x: 510, y: 370 } })
+await page.waitForSelector('path.route-path')
+const start = await page.locator('.route-pin.start').getAttribute('title')
+await page.click('.actions button:has-text("交换起终点")')
+assert.equal(await page.locator('.route-pin.finish').getAttribute('title'), start.replace('起点', '终点'))
+await page.getByRole('button', { name: '清空', exact: true }).click()
+assert.equal(await page.locator('.route-pin, .route-path, .route-offset').count(), 0)
+await page.getByLabel('起点地点').selectOption({ label: '西门' })
+await page.getByLabel('终点地点').selectOption({ label: '东门' })
+await page.waitForSelector('path.route-path')
+await page.waitForFunction(() => [...document.querySelectorAll('.leaflet-tile')].every(tile => tile.complete), null, { timeout: 3000 }).catch(() => {})
+await page.waitForTimeout(250)
+await shot('campus-navigation')
+await page.getByText('返回楼宇').click()
+await page.click('.quick-chip:has-text("图书教育中心")')
+await page.click('.room-list button:has-text("GT-B101")')
+await page.getByText('导航到GT-B101').click()
+await page.getByLabel('起点地点').selectOption({ label: '南门' })
+await page.waitForSelector('path.route-path')
+assert.match(await page.locator('.route-pin.finish').getAttribute('title'), /GT-B101/)
+await page.click('.route-demo summary')
 await shot('route-detour')
 
 // 7. 陪行：切志愿者接单（无发布表单）

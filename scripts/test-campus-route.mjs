@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createCampusRouter } from '../src/lib/campusRoute.js'
+
+const read = name => JSON.parse(readFileSync(new URL('../src/data/' + name, import.meta.url)))
+const road = (coordinates, highway = 'footway') => ({
+  properties: { kind: 'road', highway },
+  geometry: { type: 'LineString', coordinates },
+})
+const a = [117.121, 31.821], b = [117.122, 31.821], c = [117.122, 31.82]
+const d = [117.12, 31.82]
+const network = [road([a, b]), road([[...b], c]), road([a, d, c]), road([a, c], 'steps')]
+const plan = createCampusRouter(network)
+
+// 两个路外点投影到同一段，路线只取中间一段，不走到路口再折返。
+const partial = plan([117.1212, 31.8211], [117.1218, 31.8211])
+assert.deepEqual(partial.path, [[117.1212, 31.821], [117.1218, 31.821]])
+assert.equal(Math.round(partial.meters), 57)
+assert.equal(Math.round(partial.fromOffset), 11)
+assert.equal(Math.round(partial.toOffset), 11)
+assert.equal(partial.steps[0].direction, '东')
+
+// 跨路口走较短分支，跳过楼梯；正反方向的转向不同。
+assert.deepEqual(plan(a, c).path, [a, b, c])
+assert.equal(plan(a, c).steps[1].action, '右转')
+assert.equal(plan(c, a).steps[1].action, '左转')
+assert.deepEqual(plan([117.1215, 31.821], [117.122, 31.8204]).path,
+  [[117.1215, 31.821], b, [117.122, 31.8204]])
+assert.deepEqual(plan(a, c).path, [a, b, c])
+assert.ok(plan(a, a).error)
+assert.ok(plan(a, [117.13, 31.822]).error)
+assert.ok(createCampusRouter([])(a, b).error)
+
+const building = {
+  properties: { kind: 'building' },
+  geometry: { type: 'Polygon', coordinates: [[
+    [117.1214, 31.8209], [117.1216, 31.8209], [117.1216, 31.8211],
+    [117.1214, 31.8211], [117.1214, 31.8209],
+  ]] },
+}
+assert.deepEqual(createCampusRouter([...network, building])(a, c).path, [a, d, c])
+
+// 实际数据回归，校门、楼宇与教室都能接入同一张路网。
+const campus = createCampusRouter(read('gaoxin-campus.json').features)
+const west = [117.1192, 31.820614], east = [117.128487, 31.82017]
+const through = campus(west, east)
+assert.ok(through.meters > 880 && through.meters < 1500)
+assert.ok(through.path.length > 5)
+assert.ok(Math.abs(through.meters - campus(east, west).meters) < 0.001)
+const locations = [
+  ...read('gaoxin-labels.json').features.map(f => f.geometry.coordinates),
+  ...read('gaoxin-classrooms.geojson').features.map(f => f.geometry.coordinates[0][0]),
+]
+for (const point of locations) {
+  const route = campus(west, point)
+  assert.ok(route.meters > 0 && Number.isFinite(route.toOffset), point.join(','))
+  assert.deepEqual(route.path[0], west)
+}
+console.log('高新校区路径测试通过，已验证投影、最短路径、转向、异常选点及 ' + locations.length + ' 个校内点位')
