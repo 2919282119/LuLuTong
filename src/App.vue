@@ -9,6 +9,7 @@ import { resetDemo } from './store.js'
 
 const tab = ref('agent')
 const prefill = ref(null)
+const routePrefill = ref(null)
 
 const tabs = [
   { id: 'agent', label: '语音助手' },
@@ -18,7 +19,8 @@ const tabs = [
   { id: 'escort', label: '志愿者陪行' },
 ]
 
-function go(id) {
+function go(id, opts) {
+  if (id === 'route' && opts) routePrefill.value = { ...opts, ts: Date.now() }
   tab.value = id
 }
 
@@ -68,7 +70,7 @@ function onReset() {
       <CampusMap @report="goTicket" />
     </template>
     <TicketPanel v-show="tab === 'tickets'" :prefill="prefill" />
-    <RoutePanel v-show="tab === 'route'" @navigate="go" />
+    <RoutePanel v-show="tab === 'route'" :prefill="routePrefill" @navigate="go" />
     <EscortPanel v-show="tab === 'escort'" />
   </main>
 </template>

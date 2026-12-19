@@ -1,4 +1,5 @@
-import { buildings, facilityTypes } from '../data/seed.js'
+import { buildings, facilities, facilityTypes } from '../data/seed.js'
+import { askLLM } from './llm.js'
 
 // 长词在前，避免「第二教学楼」被「教学楼」截断（USTC 东区楼宇）
 const BUILDING_ALIASES = [
@@ -44,8 +45,10 @@ export function matchBuildingId(text) {
   return null
 }
 
-function extractTime(text) {
-  const m = text.match(/(今天|明天|后天)?\s*(上午|下午|中午|晚上)?\s*(\d{1,2}[点:：]\d{0,2})?/)
+export function extractTime(text) {
+  const m = (text || '').match(
+    /(?:今天|明天|后天)?\s*(?:上午|下午|中午|晚上|早上)?\s*\d{1,2}[点:：]\d{0,2}|(?:今天|明天|后天)\s*(?:上午|下午|中午|晚上|早上)?|(?:上午|下午|中午|晚上|早上)/
+  )
   const s = m ? m[0].trim() : ''
   return s || null
 }
@@ -105,6 +108,18 @@ export function parseByRules(text) {
     }
   }
 
+  if (/怎么走|怎么去|怎样去|怎么到|如何到|路线|导航/.test(t)) {
+    const fromId = locIds.length >= 2 ? locIds[0] : null
+    const destinationId = locIds.length >= 2 ? locIds[1] : locIds[0] || null
+    return {
+      ...base,
+      intent: 'plan_route',
+      fromId,
+      destinationId,
+      reply: `好的，我来帮你规划无障碍路线${destinationId ? '，目的地是' + nameOfBuilding(destinationId) : ''}。`,
+    }
+  }
+
   if (/进度|查询|查一下|查查|到哪|怎么样/.test(t) && /工单|报修|维修|进度|状态|处理/.test(t)) {
     return {
       ...base,
@@ -154,70 +169,213 @@ function extractIssue(t, locationText) {
   return core || '设施异常'
 }
 
-const INTENTS = ['create_ticket', 'query_ticket', 'escort_request', 'unknown']
+// 楼宇描述：楼名 + 别名（给 decision model 的 criteria 描述用）
+function buildingDesc(b) {
+  const aliases = BUILDING_ALIASES.filter(([, id]) => id === b.id).map(([w]) => w)
+  return aliases.length ? `${b.name}（${aliases.join('、')}）` : b.name
+}
 
-const SYSTEM_PROMPT = `你是「无碍校园」校园无障碍服务网站的语音助手，把同学的一句话解析成结构化指令。
-校园是中国科学技术大学（USTC）东区，楼宇：图书馆、教学一楼、第二教学楼、第五教学楼、东苑食堂、学生公寓、运动场、校医院。
-设施类型：坡道(ramp)、无障碍电梯(elevator)、无障碍卫生间(restroom)、低位窗口(low_window)。
-只输出 JSON，格式：
-{"intent":"create_ticket|query_ticket|escort_request|unknown","location":"楼宇名或空字符串","facility":"设施名称或空字符串","issue":"问题描述(简短中文)或空字符串","destination":"目的地楼宇或空字符串","from":"出发楼宇或空字符串","time":"时间描述或空字符串","reply":"一句简短友好的中文回复"}
-意图规则：报修/坏了/故障/损坏→create_ticket；查询进度/状态→query_ticket；需要人陪/引导/志愿者→escort_request；其它→unknown。
-地点规则：用户说的地点不在楼宇列表中时也照常判断意图，location 填用户原文（如「信日大楼B区」），不要留空。`
-
-async function callLLM(text) {
+async function fetchDecision(text) {
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 9000)
+  const timer = setTimeout(() => ctrl.abort(), 8000)
   try {
-    const resp = await fetch('/api/llm', {
+    const resp = await fetch('/api/decision', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: ctrl.signal,
       body: JSON.stringify({
-        model: 'deepseek-chat',
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: text },
-        ],
+        text,
+        buildings: buildings.map((b) => ({ id: b.id, name: b.name, desc: buildingDesc(b) })),
+        facilities: facilities.map((f) => ({ id: f.id, name: f.name })),
       }),
     })
-    if (!resp.ok) throw new Error('llm http ' + resp.status)
-    const data = await resp.json()
-    const content = data?.choices?.[0]?.message?.content
-    return JSON.parse(content)
+    if (!resp.ok) return null
+    return await resp.json()
   } finally {
     clearTimeout(timer)
   }
 }
 
-function fromLLM(raw, text) {
-  const fallback = parseByRules(text)
-  const intent = INTENTS.includes(raw.intent) ? raw.intent : fallback.intent
-  const facType = detectFacilityType(raw.facility || '') || fallback.facilityType
-  const locationId = matchBuildingId(raw.location) || fallback.locationId
-  const rawLoc = (raw.location || '').trim()
+// 把 decision model 的结构化结果映射成统一解析格式
+// 任务分类 + 槽位都来自 choice 题的 criteria（数据库枚举 key），非法值一律丢弃
+export function fromDecision(res, text) {
+  const rules = parseByRules(text)
+  const base = {
+    intent: 'unknown',
+    locationId: null,
+    locationText: null,
+    facilityType: null,
+    issue: '',
+    fromId: null,
+    destinationId: null,
+    time: null,
+    reply: '',
+    source: 'decision',
+  }
+  const fld = res.fields || {}
+  const pickBuilding = (id) => buildings.find((b) => b.id === id) || null
+  const pickFacility = (id) => facilities.find((f) => f.id === id) || null
+
+  if (res.task === 'report_ticket') {
+    const loc = pickBuilding(fld.location)
+    let fac = loc ? pickFacility(fld.facility) : null
+    if (loc && fac && fac.buildingId !== loc.id) {
+      fac = facilities.find((f) => f.buildingId === loc.id && f.type === fac.type) || null
+    }
+    const issue = rules.issue || '设施异常'
+    if (!loc) {
+      // 地点不在数据库楼宇列表中：沿用规则抽取的地名文本，走地图外工单
+      if (rules.locationText || rules.facilityType) {
+        return {
+          ...base,
+          intent: 'create_ticket',
+          locationText: rules.locationText,
+          facilityType: rules.facilityType,
+          issue,
+          reply: '好的，已收到报障，请确认后提交工单。',
+        }
+      }
+      return {
+        ...base,
+        reply: '我猜你想报修，但没能确定具体点位。请说清楚地点和设施（如「图书馆的无障碍卫生间门锁坏了」）。',
+      }
+    }
+    return {
+      ...base,
+      intent: 'create_ticket',
+      locationId: loc.id,
+      facilityType: fac ? fac.type : rules.facilityType,
+      issue,
+      reply: fac
+        ? `好的，已识别为报障：${fac.name}，请确认后提交工单。`
+        : '好的，已收到报障，请确认工单信息。',
+    }
+  }
+
+  if (res.task === 'escort_request') {
+    const from = pickBuilding(fld.from)
+    const to = pickBuilding(fld.to)
+    return {
+      ...base,
+      intent: 'escort_request',
+      fromId: from ? from.id : null,
+      destinationId: to ? to.id : null,
+      time: extractTime(text),
+      reply: '好的，已识别为陪行求助，请确认后发布。',
+    }
+  }
+
+  if (res.task === 'plan_route') {
+    const from = pickBuilding(fld.from)
+    const to = pickBuilding(fld.to)
+    return {
+      ...base,
+      intent: 'plan_route',
+      fromId: from ? from.id : null,
+      destinationId: to ? to.id : null,
+      reply: '好的，已为你规划无障碍路线。',
+    }
+  }
+
+  if (res.task === 'query_progress') {
+    return {
+      ...base,
+      intent: 'query_ticket',
+      locationId: rules.locationId,
+      reply: '好的，我来帮你查一下相关的工单进度。',
+    }
+  }
+
   return {
-    intent,
-    locationId,
-    locationText: locationId ? null : rawLoc || fallback.locationText || null,
-    facilityType: facType,
-    issue: (raw.issue || '').trim() || fallback.issue || '设施异常',
-    fromId: matchBuildingId(raw.from) || fallback.fromId,
-    destinationId: matchBuildingId(raw.destination) || fallback.destinationId,
-    time: (raw.time || '').trim() || fallback.time,
-    reply: (raw.reply || '').trim() || fallback.reply,
+    ...base,
+    reply:
+      '没太听懂你的意思。可以试试说：「图书馆的无障碍卫生间门锁坏了」「我需要有人陪我去食堂」「从学生公寓到图书馆怎么走」「查询我的报修进度」。',
   }
 }
 
-// 优先 DeepSeek 解析，失败/无 key/超时自动降级规则解析
-export async function parseText(text) {
+// ---------- DeepSeek 语音纠错：基于数据库词表修正 ASR 同音错字 ----------
+function dbVocabText() {
+  const bList = buildings.map((b) => {
+    const aliases = BUILDING_ALIASES.filter(([, id]) => id === b.id).map(([w]) => w)
+    return `${b.name}（${aliases.join('、')}）`
+  })
+  return [
+    `楼宇：${bList.join('；')}`,
+    `设施：${facilities.map((f) => f.name).join('、')}`,
+    `设施类型：${Object.values(facilityTypes).join('、')}`,
+  ].join('\n')
+}
+
+function correctSystemPrompt() {
+  return `你是语音转写纠错助手。用户这句话来自中文语音识别，可能有个别同音/近音错字。
+只依据下面的校园数据库词表，修正明显写错、且明显对应词表词条的字词（例如「图书管」→「图书馆」）。
+句子其余内容、时间、描述一律保持原样，不要改写、不要增删信息。
+${dbVocabText()}
+只输出 JSON：{"corrected":"修正后的整句","changed":true或false,"notes":"简短纠正说明，无改动则空字符串"}。
+没有需要修正的就原样返回原句并令 changed 为 false。`
+}
+
+// 返回 {text, note} 或 null（无需修改/DeepSeek 不可用）
+export async function correctTranscript(text) {
   try {
-    const raw = await callLLM(text)
-    return { ...fromLLM(raw, text), source: 'ai' }
+    const res = await askLLM(
+      [
+        { role: 'system', content: correctSystemPrompt() },
+        { role: 'user', content: text },
+      ],
+      { json: true, timeout: 8000, temperature: 0 }
+    )
+    const corrected = (res.corrected || '').trim()
+    if (!corrected || corrected === text) return null
+    // 防止模型大改写：长度变化过大直接放弃
+    if (corrected.length > text.length * 1.5 || corrected.length < text.length * 0.5) return null
+    return { text: corrected, note: (res.notes || '').trim() }
   } catch {
-    return { ...parseByRules(text), source: 'rules' }
+    return null
   }
+}
+
+// decision 结果是否可疑（没听懂或关键槽位缺失）→ 值得用 DeepSeek 纠错重跑
+function needsCorrection(res) {
+  if (!res || !res.ok) return true
+  const f = res.fields || {}
+  if (res.task === 'other') return true
+  if (res.task === 'report_ticket') return f.location === 'none'
+  if (res.task === 'escort_request') return f.to === 'none'
+  if (res.task === 'plan_route') return f.from === 'none' || f.to === 'none'
+  return false
+}
+
+// 解析链路：语音输入先 DeepSeek 词表纠错 → decision model 两段式（任务分类 → 枚举槽位）
+// → 失败/可疑时规则解析兜底；纠错结果放在返回值的 correction 字段
+export async function parseText(text, { voice = false } = {}) {
+  let working = text
+  let correction = null
+
+  const applyFix = async () => {
+    const fix = await correctTranscript(text)
+    if (!fix) return false
+    working = fix.text
+    correction = fix
+    return true
+  }
+
+  if (voice) await applyFix()
+
+  let res = null
+  try {
+    res = await fetchDecision(working)
+  } catch {}
+
+  if (!voice && needsCorrection(res) && (await applyFix())) {
+    try {
+      res = await fetchDecision(working)
+    } catch {}
+  }
+
+  const wrap = (p) => (correction ? { ...p, correction: { from: text, ...correction } } : p)
+  if (res && res.ok) return wrap(fromDecision(res, working))
+  return wrap({ ...parseByRules(working), source: 'rules' })
 }
 
 // 把解析结果里的 地点+设施类型 解析成具体设施点位

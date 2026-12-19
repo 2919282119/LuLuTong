@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
-import { ticketStatusLabel } from '../data/seed.js'
+import { buildings, ticketStatusLabel } from '../data/seed.js'
 import {
   store,
   createTicket,
@@ -10,23 +10,28 @@ import {
 } from '../store.js'
 import { parseText, resolveFacility, facilityTypeLabel } from '../lib/agent.js'
 import { startListening } from '../lib/speech.js'
+import { suggestRoute } from '../lib/route.js'
 
 const emit = defineEmits(['navigate'])
 
 const examples = [
   '图书馆的无障碍卫生间门锁坏了',
-  '查询我的报修进度',
   '我需要有人陪我去食堂',
+  '从学生公寓到图书馆怎么走',
+  '查询我的报修进度',
 ]
 
 const messages = ref([])
 const input = ref('')
 const phase = ref('idle') // idle | listening | recognizing | thinking
 const errMsg = ref('')
+const hint = ref('')
 const listEl = ref(null)
+const inputEl = ref(null)
 
 let listener = null
 let autoStopTimer = null
+let pendingVoice = false
 let msgSeq = 1
 
 const ticketBadge = { pending: 'badge-fault', repairing: 'badge-warn', done: 'badge-ok' }
@@ -52,6 +57,7 @@ function pushMessage(msg) {
   nextTick(() => {
     if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
   })
+  return messages.value[messages.value.length - 1]
 }
 
 async function onMic() {
@@ -68,7 +74,12 @@ async function onMic() {
         phase.value = 'idle'
         return
       }
-      await processText(text, true)
+      // 识别文字先回填输入框，允许修改后再发送，不直接解析发布
+      input.value = text
+      pendingVoice = true
+      hint.value = '识别完成：可在输入框里修改，确认后点「发送」'
+      phase.value = 'idle'
+      nextTick(() => inputEl.value?.focus())
     } catch (e) {
       errMsg.value = e.message || '识别失败，请重试或直接输入文字'
       phase.value = 'idle'
@@ -91,17 +102,21 @@ async function onMic() {
 async function sendText(preset) {
   const text = (typeof preset === 'string' ? preset : input.value).trim()
   if (!text || busy.value || phase.value === 'listening') return
+  const viaVoice = pendingVoice && typeof preset !== 'string'
+  pendingVoice = false
+  hint.value = ''
   input.value = ''
-  await processText(text, false)
+  await processText(text, viaVoice)
 }
 
 async function processText(text, viaVoice) {
-  pushMessage({ role: 'user', text, viaVoice })
+  const userMsg = pushMessage({ role: 'user', text, viaVoice })
   phase.value = 'thinking'
   errMsg.value = ''
   try {
-    const parsed = await parseText(text)
-    handleParsed(parsed, text)
+    const parsed = await parseText(text, { voice: !!viaVoice })
+    if (parsed.correction) userMsg.correction = parsed.correction
+    handleParsed(parsed, parsed.correction ? parsed.correction.text : text)
   } catch (e) {
     pushMessage({ role: 'agent', text: '解析时出了点问题，请再试一次。' })
   } finally {
@@ -200,7 +215,6 @@ function handleParsed(parsed, rawText) {
       card: {
         type: 'escort',
         fromId: parsed.fromId || 'dorm',
-        fromDefault: !parsed.fromId,
         toId: parsed.destinationId,
         time: parsed.time || '尽快',
         note: rawText,
@@ -212,22 +226,49 @@ function handleParsed(parsed, rawText) {
     return
   }
 
+  if (parsed.intent === 'plan_route') {
+    if (!parsed.fromId || !parsed.destinationId) {
+      pushMessage({
+        role: 'agent',
+        source,
+        text: '规划路线需要告诉我起点和终点，比如「从学生公寓到图书馆怎么走」。',
+      })
+      return
+    }
+    pushMessage({
+      role: 'agent',
+      source,
+      text: parsed.reply || '已为你规划无障碍路线：',
+      card: { type: 'route', fromId: parsed.fromId, toId: parsed.destinationId },
+    })
+    return
+  }
+
   pushMessage({
     role: 'agent',
     source,
     text:
       parsed.reply ||
-      '没太听懂你的意思。可以试试说：「图书馆的无障碍卫生间门锁坏了」「查询我的报修进度」「我需要有人陪我去食堂」。',
+      '没太听懂你的意思。可以试试说：「图书馆的无障碍卫生间门锁坏了」「我需要有人陪我去食堂」「从学生公寓到图书馆怎么走」。',
   })
 }
 
 function confirmTicket(m) {
   const card = m.card
   if (card.done) return
+  const issue = (card.issue || '').trim()
+  if (!issue) {
+    pushMessage({ role: 'agent', text: '问题描述不能为空，请填写后再提交。' })
+    return
+  }
+  if (!card.facilityId && !(card.locationText || '').trim()) {
+    pushMessage({ role: 'agent', text: '地点不能为空，请填写后再提交。' })
+    return
+  }
   const t = createTicket({
     facilityId: card.facilityId,
-    description: card.issue,
-    locationText: card.locationText,
+    description: issue,
+    locationText: card.facilityId ? null : card.locationText.trim(),
     facilityLabel: card.facilityLabel,
   })
   card.done = true
@@ -250,10 +291,14 @@ function confirmTicket(m) {
 function confirmEscort(m) {
   const card = m.card
   if (card.done) return
+  if (card.fromId === card.toId) {
+    pushMessage({ role: 'agent', text: '起点和终点不能相同，请修改后再发布。' })
+    return
+  }
   const r = createEscort({
     from: card.fromId,
     to: card.toId,
-    time: card.time,
+    time: (card.time || '').trim(),
     note: card.note,
   })
   card.done = true
@@ -296,6 +341,10 @@ function ticketPlace(t) {
   const f = t.facilityId ? facilityById(t.facilityId) : null
   return f ? f.name : (t.locationText || '未指明地点') + ' · ' + (t.facilityLabel || '无障碍设施')
 }
+
+function routeOf(card) {
+  return suggestRoute(card.fromId, card.toId, store.facilities)
+}
 </script>
 
 <template>
@@ -310,6 +359,7 @@ function ticketPlace(t) {
       <div class="hero-right">
         <div class="row">
           <input
+            ref="inputEl"
             v-model="input"
             class="input grow"
             placeholder="也可以打字，例如：图书馆的无障碍卫生间门锁坏了"
@@ -334,7 +384,7 @@ function ticketPlace(t) {
             {{ ex }}
           </button>
         </div>
-        <div v-if="phaseText" class="status">{{ phaseText }}</div>
+        <div v-if="phaseText || hint" class="status">{{ phaseText || hint }}</div>
         <div v-if="errMsg" class="err">{{ errMsg }}</div>
       </div>
     </div>
@@ -343,13 +393,16 @@ function ticketPlace(t) {
       <div v-for="m in messages" :key="m.id" class="msg" :class="m.role">
         <div class="bubble">
           <div v-if="m.role === 'agent' && m.source" class="meta">
-            <span class="badge" :class="m.source === 'ai' ? 'badge-primary' : 'badge-muted'">
-              {{ m.source === 'ai' ? 'AI 理解' : '规则解析' }}
+            <span class="badge" :class="m.source === 'decision' ? 'badge-primary' : 'badge-muted'">
+              {{ m.source === 'decision' ? '决策模型' : '规则解析' }}
             </span>
           </div>
           <div class="text">
             <span v-if="m.viaVoice" class="badge badge-primary voice-tag">语音</span>
             {{ m.text }}
+          </div>
+          <div v-if="m.correction" class="correction">
+            已按校园词库纠正：{{ m.correction.text }}
           </div>
 
           <template v-if="m.card && m.card.type === 'ticket'">
@@ -363,18 +416,21 @@ function ticketPlace(t) {
             <div v-else-if="m.card.dismissed" class="rcard muted">已取消</div>
             <div v-else class="rcard">
               <div class="rcard-title">
-                {{
-                  m.card.facilityId
-                    ? facilityName(m.card.facilityId)
-                    : m.card.locationText + ' · ' + m.card.facilityLabel
-                }}
+                {{ m.card.facilityId ? facilityName(m.card.facilityId) : m.card.facilityLabel }}
               </div>
               <div class="rcard-row muted">
                 {{
                   m.card.facilityId ? facilityLoc(m.card.facilityId) : '地图外地点（不联动地图与路线）'
                 }}
               </div>
-              <div class="rcard-row">问题：{{ m.card.issue }}</div>
+              <div v-if="!m.card.facilityId" class="field">
+                <label>地点（可修改）</label>
+                <input v-model="m.card.locationText" class="input input-sm" />
+              </div>
+              <div class="field">
+                <label>问题描述（可修改）</label>
+                <input v-model="m.card.issue" class="input input-sm" />
+              </div>
               <div class="row">
                 <button class="btn btn-primary btn-sm" @click="confirmTicket(m)">确认提交工单</button>
                 <button class="btn btn-ghost btn-sm" @click="cancelCard(m)">取消</button>
@@ -407,14 +463,70 @@ function ticketPlace(t) {
             <div v-else-if="m.card.dismissed" class="rcard muted">已取消</div>
             <div v-else class="rcard">
               <div class="rcard-title">{{ bName(m.card.fromId) }} → {{ bName(m.card.toId) }}</div>
-              <div class="rcard-row">时间：{{ m.card.time }}</div>
-              <div v-if="m.card.fromDefault" class="rcard-row muted" style="font-size: 13px">
-                未提到出发点，默认从宿舍区出发；如需调整可到「志愿者陪行」页重新发布
+              <div class="edit-grid">
+                <div class="field">
+                  <label>起点（可修改）</label>
+                  <select v-model="m.card.fromId" class="select input-sm">
+                    <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }}</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>目的地（可修改）</label>
+                  <select v-model="m.card.toId" class="select input-sm">
+                    <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label>时间（可修改）</label>
+                <input v-model="m.card.time" class="input input-sm" />
               </div>
               <div class="row">
                 <button class="btn btn-primary btn-sm" @click="confirmEscort(m)">发布陪行求助</button>
                 <button class="btn btn-ghost btn-sm" @click="cancelCard(m)">取消</button>
               </div>
+            </div>
+          </template>
+
+          <template v-else-if="m.card && m.card.type === 'route'">
+            <div class="rcard">
+              <template v-if="routeOf(m.card).reachable">
+                <div class="rcard-title">
+                  {{ bName(m.card.fromId) }} → {{ bName(m.card.toId) }}
+                  <span class="badge badge-primary">约 {{ routeOf(m.card).length }} 米</span>
+                </div>
+                <div class="rcard-row">
+                  {{ routeOf(m.card).path.map((id) => bName(id)).join(' → ') }}
+                </div>
+                <div v-for="(d, i) in routeOf(m.card).detours" :key="i" class="rcard-row detour-line">
+                  常规路线经「{{ d.road }}」，因「{{ d.facility }}」（{{ d.reason }}）已绕行
+                </div>
+                <div class="row">
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    @click="emit('navigate', 'route', { fromId: m.card.fromId, toId: m.card.toId })"
+                  >
+                    查看路线页
+                  </button>
+                </div>
+              </template>
+              <template v-else>
+                <div class="rcard-title">{{ bName(m.card.fromId) }} → {{ bName(m.card.toId) }}</div>
+                <div class="rcard-row" style="color: var(--fault)">
+                  当前没有可用的无障碍路线（相关设施故障/占用），可发布陪行求助
+                </div>
+                <div class="row">
+                  <button class="btn btn-ghost btn-sm" @click="emit('navigate', 'escort')">
+                    去发布陪行求助
+                  </button>
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    @click="emit('navigate', 'route', { fromId: m.card.fromId, toId: m.card.toId })"
+                  >
+                    查看路线页
+                  </button>
+                </div>
+              </template>
             </div>
           </template>
 
@@ -566,6 +678,14 @@ function ticketPlace(t) {
   margin-right: 6px;
 }
 
+.correction {
+  font-size: 12.5px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.65);
+  border-radius: 8px;
+  padding: 4px 9px;
+}
+
 .meta {
   display: flex;
   gap: 6px;
@@ -594,6 +714,24 @@ function ticketPlace(t) {
   font-size: 14.5px;
 }
 
+.rcard .field {
+  gap: 4px;
+}
+
+.rcard .field > label {
+  font-size: 12.5px;
+}
+
+.edit-grid {
+  display: flex;
+  gap: 10px;
+}
+
+.edit-grid .field {
+  flex: 1;
+  min-width: 0;
+}
+
 .qrow {
   display: flex;
   flex-direction: column;
@@ -606,6 +744,11 @@ function ticketPlace(t) {
 }
 
 .qdesc {
+  font-size: 13.5px;
+}
+
+.detour-line {
+  color: #96690f;
   font-size: 13.5px;
 }
 

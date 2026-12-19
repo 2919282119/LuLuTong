@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { parseByRules, resolveFacility } from '../src/lib/agent.js'
+import { parseByRules, resolveFacility, fromDecision } from '../src/lib/agent.js'
 import { suggestRoute } from '../src/lib/route.js'
 import { facilities } from '../src/data/seed.js'
 
@@ -152,6 +152,77 @@ t('起点终点相同', () => {
   assert.equal(r.reachable, true)
   assert.deepEqual(r.path, ['lib'])
   assert.equal(r.length, 0)
+})
+
+// ---------- 规则解析：规划路线 ----------
+t('路线：从学生公寓到图书馆怎么走', () => {
+  const r = parseByRules('从学生公寓到图书馆怎么走')
+  assert.equal(r.intent, 'plan_route')
+  assert.equal(r.fromId, 'dorm')
+  assert.equal(r.destinationId, 'lib')
+})
+
+// ---------- decision model 结果映射（枚举值落库校验） ----------
+t('决策结果：报障（图书馆+卫生间）→ 映射为可解析设施', () => {
+  const r = fromDecision({ task: 'report_ticket', fields: { location: 'lib', facility: 'f3' } }, '图书馆的无障碍卫生间门锁坏了')
+  assert.equal(r.source, 'decision')
+  assert.equal(r.intent, 'create_ticket')
+  assert.equal(r.locationId, 'lib')
+  assert.equal(r.facilityType, 'restroom')
+  assert.equal(r.issue, '门锁坏了')
+  assert.equal(resolveFacility(r, facilities).id, 'f3')
+})
+
+t('决策结果：地点 none（信日大楼B区）→ 走地图外工单', () => {
+  const r = fromDecision(
+    { task: 'report_ticket', fields: { location: 'none', facility: 'f3' } },
+    '我现在在信日大楼B区，我发现这里的无障碍卫生间坏了，我需要报修，请你帮我提交报账工单。'
+  )
+  assert.equal(r.intent, 'create_ticket')
+  assert.equal(r.locationId, null)
+  assert.equal(r.locationText, '信日大楼B区')
+  assert.equal(r.facilityType, 'restroom')
+})
+
+t('决策结果：设施与楼宇冲突时按楼宇内同类型设施纠正/丢弃', () => {
+  const r = fromDecision({ task: 'report_ticket', fields: { location: 't1', facility: 'f3' } }, '一教的无障碍卫生间坏了')
+  assert.equal(r.locationId, 't1')
+  assert.equal(r.facilityType, 'restroom')
+  assert.equal(resolveFacility(r, facilities).id, 'f4')
+})
+
+t('决策结果：陪行（学生公寓→教学一楼）+ 时间抽取', () => {
+  const r = fromDecision(
+    { task: 'escort_request', fields: { from: 'dorm', to: 't1' } },
+    '我明天早上想找人陪我从学生公寓去一教'
+  )
+  assert.equal(r.intent, 'escort_request')
+  assert.equal(r.fromId, 'dorm')
+  assert.equal(r.destinationId, 't1')
+  assert.equal(r.time, '明天早上')
+})
+
+t('决策结果：规划路线（学生公寓→图书馆）', () => {
+  const r = fromDecision({ task: 'plan_route', fields: { from: 'dorm', to: 'lib' } }, '从学生公寓到图书馆怎么走')
+  assert.equal(r.intent, 'plan_route')
+  assert.equal(r.fromId, 'dorm')
+  assert.equal(r.destinationId, 'lib')
+})
+
+t('决策结果：查询进度', () => {
+  const r = fromDecision({ task: 'query_progress', fields: {} }, '帮我看看之前报修的修好没有')
+  assert.equal(r.intent, 'query_ticket')
+})
+
+t('决策结果：非法的枚举 id 一律丢弃', () => {
+  const r = fromDecision({ task: 'plan_route', fields: { from: 'fake_building', to: 'lib' } }, '去图书馆怎么走')
+  assert.equal(r.fromId, null)
+  assert.equal(r.destinationId, 'lib')
+})
+
+t('决策结果：other → unknown', () => {
+  const r = fromDecision({ task: 'other', fields: {} }, '今天天气怎么样')
+  assert.equal(r.intent, 'unknown')
 })
 
 console.log(`\n全部通过：${passed} 项`)

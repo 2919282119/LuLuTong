@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { buildings, edges } from '../data/seed.js'
 import { store, buildingMap } from '../store.js'
 import { suggestRoute, edgeLength } from '../lib/route.js'
@@ -7,8 +7,22 @@ import CampusMap from './CampusMap.vue'
 
 const emit = defineEmits(['navigate'])
 
+const props = defineProps({
+  prefill: { type: Object, default: null },
+})
+
 const fromId = ref('dorm')
 const toId = ref('lib')
+
+watch(
+  () => props.prefill,
+  (p) => {
+    if (p && p.fromId && p.toId) {
+      fromId.value = p.fromId
+      toId.value = p.toId
+    }
+  }
+)
 
 const route = computed(() => suggestRoute(fromId.value, toId.value, store.facilities))
 

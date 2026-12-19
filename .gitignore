@@ -3,4 +3,5 @@ dist/
 .env
 .verify/
 .claude/
+__pycache__/
 *.tmp

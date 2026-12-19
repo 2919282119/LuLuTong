@@ -307,6 +307,12 @@ p {
   min-height: 84px;
 }
 
+.input-sm {
+  padding: 7px 10px;
+  font-size: 14.5px;
+  border-radius: 10px;
+}
+
 .row {
   display: flex;
   gap: 12px;

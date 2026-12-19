@@ -1,9 +1,14 @@
-"""本地语音识别服务：SenseVoiceSmall + FunASR，端口 8765，仅监听 127.0.0.1"""
+"""本地 AI 服务（端口 8765，仅监听 127.0.0.1）：
+- POST /api/asr      语音识别（SenseVoiceSmall + FunASR）
+- POST /api/decision 阿里云 decision model 任务分类 + 枚举槽位抽取
+"""
 import json
 import os
 import re
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import decision_service
 
 MODEL_DIR = "C:/Users/afly/.cache/modelscope/models/iic--SenseVoiceSmall/snapshots/master"
 TAG_RE = re.compile(r"<\|[^|]*\|>")
@@ -37,9 +42,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/api/asr":
+        if self.path == "/api/asr":
+            self._handle_asr()
+        elif self.path == "/api/decision":
+            self._handle_decision()
+        else:
             self._json(404, {"error": "not found"})
-            return
+
+    def _handle_asr(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             data = self.rfile.read(length)
@@ -57,6 +67,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"text": text})
         except Exception as e:  # noqa: BLE001
             self._json(500, {"error": str(e)})
+
+    def _handle_decision(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            self._json(200, decision_service.decide(body))
+        except Exception as e:  # noqa: BLE001
+            self._json(200, {"ok": False, "error": str(e)})
 
     def log_message(self, fmt, *args):
         print("[asr]", fmt % args, flush=True)
